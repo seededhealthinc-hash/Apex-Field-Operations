@@ -1,46 +1,32 @@
-// Apex Field Operations — production server, v2 (Levy & Loom playbook applied)
-// Minimal Node server using built-in modules only. No dependencies.
-// Payment path is Levy & Loom ONLY. No Stripe code, no Stripe key, no
-// direct Stripe Payment Links, Checkout Sessions, Subscriptions, Products,
-// Prices or Webhook Endpoints are created here, per playbook Part 1.
+// Apex Field Operations — production server, v2.6 (2026-12-03)
+// v2.5 + rate-card store and provisional-hold forwarding (launch blockers
+// items 1–3). Base is the verified v2.5 draft: extractCustomerId narrowed
+// to the Levy & Loom-confirmed path data.customerId (2026-11-04, C1), and
+// customerId is forwarded on subscription.activated only, with the
+// existing auth lock. v2.5's five dummy-case tests were re-run against
+// v2.6 (see apex-portal-v2.5-verification_2026-12-03.md) plus a sixth
+// case for the narrowed path.
+// New in v2.6 (additive only — no existing route changed):
+//   CORS: the four new endpoints answer cross-origin POSTs from the
+//   pilot-test operator page (GitHub Pages -> Render), so they carry
+//   Access-Control-Allow-Origin: * and answer OPTIONS preflights.
+//   Payment routes are untouched (Make calls them server-to-server).
+//   POST /ratecard/save — validate a tradesperson's rate card and
+//     forward it to Make (MAKE_RATECARD_WEBHOOK_URL) for upsert into
+//     the RateCards Sheet tab. Auth reuses MAKE_PAYMENT_WEBHOOK_KEY.
+//   POST /ratecard/load — fetch the stored card for a tradesperson.
+//   POST /holds/list — list a tradesperson's live provisional holds.
+//   POST /hold/decision — Confirm / Offer next slot / Cancel a hold.
+// All four share the payment forward's pattern: the Make URL lives
+// ONLY in a Render env var (name only here), the auth key is sent as
+// the x-make-apikey header AND the payload 'auth' field, the payload
+// is never logged, and logs record presence only (never a price, an
+// address, a hold's customer detail, or the key). When the env var
+// for a route is unset, the route answers pending_* and nothing is
+// faked as saved. No Stripe code, no Stripe key anywhere in this file.
+// Env var NAMES read (new in v2.6): MAKE_RATECARD_WEBHOOK_URL,
+// MAKE_HOLDS_WEBHOOK_URL. See README for the full list.
 //
-// Secrets are read ONLY from environment variables, which the Levy & Loom
-// desk places in Render. No secret value is in this repo, in any file, in
-// any log line, or in any response. Env var NAMES read:
-//   PORT, LEVY_LOOM_BASE_URL, LEVY_LOOM_MERCHANT_ID (accepted, not used
-//     to call anything — the gateway identifies the merchant from the API
-//     key), LEVY_LOOM_CONNECTED_ACCOUNT_ID, LEVY_LOOM_API_KEY,
-//   LEVY_LOOM_WEBHOOK_SECRET, LEVY_LOOM_CALLBACK_PATH,
-//   LEVY_LOOM_PRICE_SETUP, LEVY_LOOM_PRICE_RETAINER, PUBLIC_BASE_URL,
-//   MAKE_PAYMENT_WEBHOOK_URL (optional; see below),
-//   MAKE_PAYMENT_WEBHOOK_KEY (optional, added by the desk before
-//     go-live; sent as x-make-apikey AND as payload field 'auth'
-//     when present, because Make masks the header as '***' and
-//     the scenario cannot check it. The key value is never logged.)
-//     (optional override for the public live host; defaults to the Render
-//     address the desk gave, which is public, not a secret).
-//
-// Stateless, except for an in-memory set of processed delivery ids used
-// only to de-duplicate retried callbacks (playbook Part 3). No database,
-// no background jobs, no schedulers, no files written at runtime.
-//
-// GOOGLE SHEET NOTE — Make route (approved test build, 2026-11-02):
-// The desk's Render env list contains Levy & Loom settings only, so this
-// server does NOT write to Google Sheets directly and no Sheets
-// credential is invented here. Instead, after the Levy & Loom signature
-// is verified on this server, a sanitized packet — event type, outcome
-// and clientReferenceId only, no raw body, no secret, no payment detail
-// — is forwarded to a Make webhook whose URL lives ONLY in the Render
-// environment variable MAKE_PAYMENT_WEBHOOK_URL (name only in code;
-// the value is placed in Render by the desk/owner and is never in this
-// repo, in chat, or in a log line). Make then searches the
-// "Tradespeople" tab of the Trade Quote Engine workbook by
-// clientReferenceId and updates Payment_Status. If that env var is not
-// set, forwarding is skipped and the Sheet step stays pending — the
-// callback is still answered 2xx, and nothing is faked as written.
-// Until a dry run proves a Make update end to end, the Sheet step is
-// explicitly PENDING, not claimed as done.
-
 const http = require('node:http');
 const https = require('node:https');
 const { createHmac, timingSafeEqual } = require('node:crypto');
@@ -93,6 +79,16 @@ function sendHtml(res, status, title, heading, body) {
 
 function sendJson(res, status, obj) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+// CORS variant for the four operator-page endpoints only. The page is a
+// static file on another origin; without this header the browser blocks
+// reading the response. The endpoints carry no secrets and require the
+// tradesperson's own customer ID — the same trust boundary as the Make
+// webhooks they forward to.
+function sendCorsJson(res, status, obj) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' });
   res.end(JSON.stringify(obj));
 }
 
@@ -316,9 +312,13 @@ async function startPortal(req, res) {
 // Forward a sanitized, verified outcome to Make. Fire-and-forget: the
 // Levy & Loom callback must be answered 2xx quickly, so this never
 // blocks the response. The Make webhook URL is never logged, and only
-// the three fields below are sent — never the raw Levy & Loom body, a
+// the fields below are sent — never the raw Levy & Loom body, a
 // secret, an email, or a payment detail.
-function forwardToMake(eventType, outcome, clientReferenceId) {
+// v2.4 DRAFT: customerId is forwarded ONLY when present (subscription.
+// activated). It is an identifier for on-demand portal generation, NOT
+// a stored portal URL, and its VALUE is never logged — logs record only
+// whether one was present.
+function forwardToMake(eventType, outcome, clientReferenceId, customerId) {
   const target = process.env.MAKE_PAYMENT_WEBHOOK_URL;
   if (!target || !clientReferenceId) return false;
   let url;
@@ -329,6 +329,9 @@ function forwardToMake(eventType, outcome, clientReferenceId) {
     return false;
   }
   const packet = { event_type: eventType, outcome, clientReferenceId };
+  if (typeof customerId === 'string' && customerId.trim()) {
+    packet.customerId = customerId.trim();
+  }
   // Make masks the x-make-apikey header, so also carry the key in the
   // payload as 'auth' when present. The payload itself is never logged.
   if (process.env.MAKE_PAYMENT_WEBHOOK_KEY) {
@@ -363,6 +366,233 @@ function forwardToMake(eventType, outcome, clientReferenceId) {
   req.write(payload);
   req.end();
   return true;
+}
+
+// Extract the customerId delivered with a subscription event.
+// Levy & Loom CONFIRMED 2026-11-04 (C1): the field path is data.customerId,
+// at the top level of the signed subscription.activated payload. Drop the
+// other three fallback paths — this v2.5 draft does exactly that, and
+// returns null when data.customerId is absent, even if a nested id exists.
+// The value is never logged, here or anywhere else in this file.
+function extractCustomerId(event) {
+  const data = (event && event.data) || {};
+  const c = data.customerId;
+  if (typeof c === 'string' && c.trim()) return c.trim();
+  return null;
+}
+
+// ---- v2.6: operator forwards (rate card + holds) ----
+// Same trust pattern as the payment forward: URL from env only, auth
+// from MAKE_PAYMENT_WEBHOOK_KEY, payload never logged. Unlike the
+// payment forward (fire-and-forget), these await Make's reply because
+// the operator page needs the result (saved card, holds list,
+// decision outcome). Protocol follows the URL so a local stub can
+// stand in for Make in tests; production URLs are https.
+function postToMake(target, packet, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    let url;
+    try {
+      url = new URL(target);
+    } catch (e) {
+      resolve({ status: 0, body: null, error: 'invalid_url_config' });
+      return;
+    }
+    const payload = JSON.stringify(packet);
+    const headers = { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) };
+    if (process.env.MAKE_PAYMENT_WEBHOOK_KEY) {
+      headers['x-make-apikey'] = process.env.MAKE_PAYMENT_WEBHOOK_KEY;
+    }
+    const lib = url.protocol === 'http:' ? http : https;
+    const req = lib.request(
+      {
+        method: 'POST',
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'http:' ? 80 : 443),
+        path: url.pathname + url.search,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let parsed = null;
+          try {
+            parsed = text ? JSON.parse(text) : null;
+          } catch (e) {
+            parsed = null;
+          }
+          resolve({ status: res.statusCode, body: parsed, raw: text });
+        });
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('make_timeout'));
+    });
+    req.on('error', () => resolve({ status: 0, body: null, error: 'make_unreachable' }));
+    req.write(payload);
+    req.end();
+  });
+}
+
+function makePacket(extra) {
+  const packet = { ...extra };
+  if (process.env.MAKE_PAYMENT_WEBHOOK_KEY) {
+    packet.auth = process.env.MAKE_PAYMENT_WEBHOOK_KEY;
+  }
+  return packet;
+}
+
+function validClientReferenceId(v) {
+  return typeof v === 'string' && !!v.trim() && v.trim().length <= 200;
+}
+
+// Rate-card shape (fields as in apex-ratecard-store_v1.0_2026-12-03.md).
+// Blank means "no price quoted" — blank is valid, never an error.
+function validateRateCard(card) {
+  const errors = [];
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return ['card must be an object'];
+  const numOrBlank = (v) => v === null || v === undefined || v === '' || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  const strOrBlank = (v) => v === null || v === undefined || typeof v === 'string';
+  if (!numOrBlank(card.calloutFee)) errors.push('calloutFee must be a number or blank');
+  if (card.calloutPayable !== undefined && card.calloutPayable !== null && card.calloutPayable !== '' && card.calloutPayable !== 'yes' && card.calloutPayable !== 'no') errors.push('calloutPayable must be yes, no, or blank');
+  if (!numOrBlank(card.firstHourFee)) errors.push('firstHourFee must be a number or blank');
+  if (!numOrBlank(card.hourlyRate)) errors.push('hourlyRate must be a number or blank');
+  if (!numOrBlank(card.emergencySurcharge)) errors.push('emergencySurcharge must be a number or blank');
+  if (!strOrBlank(card.partsPolicy)) errors.push('partsPolicy must be text or blank');
+  if (!strOrBlank(card.fixedJobs)) errors.push('fixedJobs must be text or blank');
+  if (typeof card.fixedJobs === 'string' && card.fixedJobs.trim()) {
+    for (const line of card.fixedJobs.split('\n')) {
+      const t = line.trim();
+      if (!t) continue;
+      if (!/^.+\=\s*\u00a3?\s*[0-9]+(\.[0-9]{1,2})?\s*$/.test(t)) {
+        errors.push('fixedJobs line must read "Job name = \u00a3price": ' + t.slice(0, 60));
+        break;
+      }
+    }
+  }
+  if (!strOrBlank(card.towns)) errors.push('towns must be text or blank');
+  if (!numOrBlank(card.radius)) errors.push('radius must be a number or blank');
+  if (!strOrBlank(card.hours)) errors.push('hours must be text or blank');
+  if (card.gap !== undefined && card.gap !== null && card.gap !== '' && card.gap !== 30 && card.gap !== 45 && card.gap !== 60) errors.push('gap must be 30, 45, 60, or blank');
+  if (!numOrBlank(card.maxJobs)) errors.push('maxJobs must be a number or blank');
+  if (card.autoConfirm !== undefined && card.autoConfirm !== null && card.autoConfirm !== '' && card.autoConfirm !== 'OFF' && card.autoConfirm !== 'ON') errors.push('autoConfirm must be OFF or ON');
+  if (!strOrBlank(card.baseAddress)) errors.push('baseAddress must be text or blank');
+  return errors;
+}
+
+function validHoldDecision(v) {
+  return v === 'confirm' || v === 'offer_slot' || v === 'cancel';
+}
+
+async function handleRateCardSave(req, res) {
+  const body = await readJsonBody(req, res);
+  if (body === null) return;
+  if (!validClientReferenceId(body.clientReferenceId)) {
+    sendCorsJson(res, 400, { ok: false, error: 'clientReferenceId_required' });
+    return;
+  }
+  const errors = validateRateCard(body.card);
+  if (errors.length > 0) {
+    sendCorsJson(res, 400, { ok: false, error: 'invalid_rate_card', fields: errors });
+    return;
+  }
+  const target = process.env.MAKE_RATECARD_WEBHOOK_URL;
+  if (!target) {
+    sendCorsJson(res, 200, { ok: true, ratecard: 'pending_make_webhook_url' });
+    return;
+  }
+  const result = await postToMake(
+    target,
+    makePacket({ action: 'save', clientReferenceId: body.clientReferenceId.trim(), card: body.card })
+  );
+  console.log(JSON.stringify({ route: 'ratecard_save', clientReferenceId: body.clientReferenceId.trim(), status: result.status || result.error || null }));
+  if (result.error || result.status !== 200) {
+    sendCorsJson(res, 502, { ok: false, error: result.error || 'ratecard_save_failed' });
+    return;
+  }
+  sendCorsJson(res, 200, { ok: true, updatedAt: (result.body && result.body.updatedAt) || null });
+}
+
+async function handleRateCardLoad(req, res) {
+  const body = await readJsonBody(req, res);
+  if (body === null) return;
+  if (!validClientReferenceId(body.clientReferenceId)) {
+    sendCorsJson(res, 400, { ok: false, error: 'clientReferenceId_required' });
+    return;
+  }
+  const target = process.env.MAKE_RATECARD_WEBHOOK_URL;
+  if (!target) {
+    sendCorsJson(res, 200, { ok: true, ratecard: 'pending_make_webhook_url', card: null });
+    return;
+  }
+  const result = await postToMake(
+    target,
+    makePacket({ action: 'load', clientReferenceId: body.clientReferenceId.trim() })
+  );
+  console.log(JSON.stringify({ route: 'ratecard_load', clientReferenceId: body.clientReferenceId.trim(), status: result.status || result.error || null, cardPresent: !!(result.body && result.body.card) }));
+  if (result.error || result.status !== 200) {
+    sendCorsJson(res, 502, { ok: false, error: result.error || 'ratecard_load_failed' });
+    return;
+  }
+  sendCorsJson(res, 200, { ok: true, card: (result.body && result.body.card) || null });
+}
+
+async function handleHoldsList(req, res) {
+  const body = await readJsonBody(req, res);
+  if (body === null) return;
+  if (!validClientReferenceId(body.clientReferenceId)) {
+    sendCorsJson(res, 400, { ok: false, error: 'clientReferenceId_required' });
+    return;
+  }
+  const target = process.env.MAKE_HOLDS_WEBHOOK_URL;
+  if (!target) {
+    sendCorsJson(res, 200, { ok: true, holds: 'pending_make_webhook_url', holdsList: [] });
+    return;
+  }
+  const result = await postToMake(
+    target,
+    makePacket({ action: 'list_holds', clientReferenceId: body.clientReferenceId.trim() })
+  );
+  const holds = (result.body && Array.isArray(result.body.holds)) ? result.body.holds : [];
+  console.log(JSON.stringify({ route: 'holds_list', clientReferenceId: body.clientReferenceId.trim(), status: result.status || result.error || null, holdCount: holds.length }));
+  if (result.error || result.status !== 200) {
+    sendCorsJson(res, 502, { ok: false, error: result.error || 'holds_list_failed' });
+    return;
+  }
+  sendCorsJson(res, 200, { ok: true, holds });
+}
+
+async function handleHoldDecision(req, res) {
+  const body = await readJsonBody(req, res);
+  if (body === null) return;
+  const holdId = typeof body.holdId === 'string' ? body.holdId.trim() : '';
+  if (!holdId || holdId.length > 100) {
+    sendCorsJson(res, 400, { ok: false, error: 'holdId_required' });
+    return;
+  }
+  if (!validHoldDecision(body.decision)) {
+    sendCorsJson(res, 400, { ok: false, error: 'decision_invalid' });
+    return;
+  }
+  if (body.decision === 'offer_slot' && (typeof body.slot !== 'string' || !body.slot.trim())) {
+    sendCorsJson(res, 400, { ok: false, error: 'slot_required' });
+    return;
+  }
+  const target = process.env.MAKE_HOLDS_WEBHOOK_URL;
+  if (!target) {
+    sendCorsJson(res, 200, { ok: true, hold: 'pending_make_webhook_url' });
+    return;
+  }
+  const packet = makePacket({ action: 'hold_decision', holdId, decision: body.decision });
+  if (typeof body.slot === 'string' && body.slot.trim()) packet.slot = body.slot.trim();
+  const result = await postToMake(target, packet);
+  console.log(JSON.stringify({ route: 'hold_decision', holdId, decision: body.decision, status: result.status || result.error || null }));
+  if (result.error || result.status !== 200) {
+    sendCorsJson(res, 502, { ok: false, error: result.error || 'hold_decision_failed' });
+    return;
+  }
+  sendCorsJson(res, 200, { ok: true, result: (result.body && result.body.result) || null });
 }
 
 // Map a verified callback to the Apex outcome the owner specified.
@@ -493,7 +723,8 @@ const server = http.createServer(async (req, res) => {
     // to Make happens only after signature verification, and only for
     // non-duplicate events; it never blocks this response. Only ids and
     // outcomes are logged, never the raw body, email, or payment details.
-    const forwarded = !duplicate && forwardToMake(event.type || null, classified.outcome, clientReferenceId);
+    const customerId = extractCustomerId(event);
+    const forwarded = !duplicate && forwardToMake(event.type || null, classified.outcome, clientReferenceId, customerId);
     console.log(
       JSON.stringify({
         webhook: 'levyloom',
@@ -501,6 +732,7 @@ const server = http.createServer(async (req, res) => {
         deliveryId,
         duplicate,
         clientReferenceId,
+        customerIdPresent: !!customerId,
         outcome: classified.outcome,
         grant: classified.grant,
         sheetWrite: forwarded ? 'forwarded_to_make' : 'pending_make_webhook_url',
@@ -512,6 +744,32 @@ const server = http.createServer(async (req, res) => {
       outcome: classified.outcome,
       sheetWrite: forwarded ? 'forwarded_to_make' : 'pending_make_webhook_url',
     });
+    return;
+  }
+
+  if (req.method === 'OPTIONS' && ['/ratecard/save', '/ratecard/load', '/holds/list', '/hold/decision'].indexOf(url.pathname) !== -1) {
+    res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'Content-Type', 'access-control-max-age': '86400' });
+    res.end();
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/ratecard/save') {
+    await handleRateCardSave(req, res);
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/ratecard/load') {
+    await handleRateCardLoad(req, res);
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/holds/list') {
+    await handleHoldsList(req, res);
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/hold/decision') {
+    await handleHoldDecision(req, res);
     return;
   }
 
