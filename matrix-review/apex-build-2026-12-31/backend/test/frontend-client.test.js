@@ -133,7 +133,7 @@ test('generated decision ids differ per tap; errors surface code/message/issues'
   assert.match(decisionBodies[0], /^dec_/);
 });
 
-test('network failure is an honest ApexApiError, nothing claimed sent', async () => {
+test('network failure is an honest ApexApiError, outcome not misclaimed', async () => {
   const client = createApexApiClient({
     baseUrl: 'https://api.example.co.uk',
     fetchImpl: async () => {
@@ -142,6 +142,9 @@ test('network failure is an honest ApexApiError, nothing claimed sent', async ()
   });
   await assert.rejects(
     () => client.me(),
-    (error) => error.code === 'NETWORK_ERROR' && /nothing was sent/.test(error.message),
+    (error) =>
+      error.code === 'NETWORK_ERROR' &&
+      !/nothing was sent/.test(error.message) &&
+      error.outcomeUnknown === false,
   );
 });

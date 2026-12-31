@@ -67,7 +67,7 @@ function daysInMonth(year, month) {
  * (30 Feb, 31 Apr, month 13, hour 24, leap second 60, offset +15:00)
  * is rejected instead of rolling over the way Date.parse does.
  */
-function parseStrictIsoInstant(value) {
+export function parseStrictIsoInstant(value) {
   if (typeof value !== 'string') return null;
   const match = STRICT_ISO_INSTANT.exec(value);
   if (!match) return null;
@@ -124,7 +124,24 @@ function freezeSlot(slot) {
   return frozenClone({ startsAt: slot.startsAt, endsAt: slot.endsAt });
 }
 
-function sameSlotInstant(a, b) {
+/**
+ * Slot overlap by instant (APEX-019/020 round 2): two slots overlap
+ * when each starts before the other ends. Touching end-to-start is
+ * not an overlap. Malformed slots never overlap (they are rejected
+ * elsewhere); this helper only answers for well-formed slots.
+ */
+export function slotsOverlap(a, b) {
+  const aStart = parseStrictIsoInstant(a?.startsAt);
+  const aEnd = parseStrictIsoInstant(a?.endsAt);
+  const bStart = parseStrictIsoInstant(b?.startsAt);
+  const bEnd = parseStrictIsoInstant(b?.endsAt);
+  if (aStart === null || aEnd === null || bStart === null || bEnd === null) {
+    return false;
+  }
+  return aStart < bEnd && bStart < aEnd;
+}
+
+export function sameSlotInstant(a, b) {
   return (
     parseStrictIsoInstant(a.startsAt) === parseStrictIsoInstant(b.startsAt) &&
     parseStrictIsoInstant(a.endsAt) === parseStrictIsoInstant(b.endsAt)

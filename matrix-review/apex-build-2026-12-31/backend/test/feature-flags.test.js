@@ -64,12 +64,18 @@ test('production validation: routing flag cannot hide P0', () => {
       }),
     (e) => e.code === 'P0_FEATURE_DISABLED_IN_PRODUCTION',
   );
-  // The same switch-off is allowed outside production (local dev / tests).
-  const dev = resolveFeatureFlags({
-    serverOverrides: { routing_eta: false },
-    environment: 'development',
-  });
-  assert.equal(dev.routing_eta, false);
+  // Round 2: P0 cannot be switched off in ANY environment/entry point.
+  for (const environment of ['development', 'test']) {
+    assert.throws(
+      () =>
+        resolveFeatureFlags({
+          serverOverrides: { routing_eta: false },
+          environment,
+        }),
+      (e) => e.code === 'P0_FEATURE_DISABLED_IN_PRODUCTION',
+      environment,
+    );
+  }
 });
 
 test('production validation: P2 needs the second explicit server opt-in', () => {

@@ -32,6 +32,13 @@ import { defineProviderMarkers, registerProductionProvider } from './provider-br
  * typed INVALID_RESPONSE, never a raw RangeError from Date), and route
  * geometry (encoded polyline, for the Route line APEX-024) is requested
  * and returned validated, or null when the provider omits it.
+ *
+ * Round 2 (APEX-024): geometry is fully decoded before it is accepted.
+ * A truncated polyline (dangling continuation byte, latitude with no
+ * longitude), an out-of-range coordinate, an over-long value or a
+ * single point is a typed INVALID_RESPONSE — never accepted geometry
+ * and never a raw throw. Absent geometry stays an honest null with a
+ * reason on the ETA; no line is ever invented.
  */
 
 /** Finite bounds for upstream route values; beyond these is unreadable. */
@@ -401,10 +408,65 @@ export function parseGoogleDuration(value) {
 }
 
 /**
+ * Fully decode an encoded polyline (Google's algorithm, 1e5 precision)
+ * to [{ lat, lng }, …], or return null when it is not complete, valid
+ * geometry: dangling continuation bytes (truncation), an odd number of
+ * values (latitude without longitude), characters outside '?'..'~',
+ * non-canonical/over-long values, cumulative coordinates out of range,
+ * or fewer than two points all fail. Pure; never throws.
+ */
+export function decodeEncodedPolyline(encoded) {
+  if (
+    typeof encoded !== 'string' ||
+    encoded.length === 0 ||
+    encoded.length > ROUTING_RESPONSE_LIMITS.maxEncodedPolylineLength
+  ) {
+    return null;
+  }
+  const values = [];
+  let index = 0;
+  while (index < encoded.length) {
+    let result = 0;
+    let shift = 0;
+    let byte;
+    let chunks = 0;
+    do {
+      if (index >= encoded.length) return null; // truncated continuation
+      const code = encoded.charCodeAt(index);
+      index += 1;
+      if (code < 63 || code > 126) return null;
+      byte = code - 63;
+      chunks += 1;
+      // A coordinate delta fits in 6 chunks (30 bits); more is malformed.
+      if (chunks > 6 || shift >= 30) return null;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while ((byte & 0x20) !== 0);
+    // Non-canonical padding: a final zero chunk could simply be dropped.
+    if (chunks > 1 && (byte & 0x1f) === 0) return null;
+    // Zig-zag decode; >>> keeps this in unsigned 32-bit land.
+    values.push(result & 1 ? ~(result >>> 1) : result >>> 1);
+  }
+  if (values.length < 4 || values.length % 2 !== 0) return null;
+  const points = [];
+  let latE5 = 0;
+  let lngE5 = 0;
+  for (let i = 0; i < values.length; i += 2) {
+    latE5 += values[i];
+    lngE5 += values[i + 1];
+    if (latE5 < -9_000_000 || latE5 > 9_000_000) return null;
+    if (lngE5 < -18_000_000 || lngE5 > 18_000_000) return null;
+    points.push(Object.freeze({ lat: latE5 / 1e5, lng: lngE5 / 1e5 }));
+  }
+  return Object.freeze(points);
+}
+
+/**
  * Route geometry from routes.polyline: absent means the provider gave
  * no line (null — ETA/distance still stand, no line is invented);
- * present-but-malformed is an invalid response. Encoded polylines use
- * printable ASCII '?' (63) through '~' (126) only.
+ * present-but-malformed/truncated is a typed invalid response. The
+ * encoded string is fully decoded and range-checked before the
+ * geometry is accepted (round 2).
  */
 function parseRouteGeometry(polyline) {
   if (polyline === undefined) return null;
@@ -414,11 +476,13 @@ function parseRouteGeometry(polyline) {
     typeof polyline !== 'object' ||
     Array.isArray(polyline) ||
     typeof encoded !== 'string' ||
-    encoded.length === 0 ||
-    encoded.length > ROUTING_RESPONSE_LIMITS.maxEncodedPolylineLength ||
-    !/^[?-~]+$/.test(encoded)
+    decodeEncodedPolyline(encoded) === null
   ) {
-    throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+    throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE, {
+      message:
+        'The routing provider returned route geometry that is incomplete ' +
+        'or invalid, so no route line can be drawn from it.',
+    });
   }
   return Object.freeze({ encodedPolyline: encoded, encoding: 'ENCODED_POLYLINE' });
 }
@@ -463,6 +527,22 @@ export function buildRouteEta({
   ) {
     throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
   }
+  // Direct callers get the same geometry validation as the adapter:
+  // present-but-truncated/malformed geometry is typed invalid here too.
+  if (routeGeometry !== null && routeGeometry !== undefined) {
+    if (
+      typeof routeGeometry !== 'object' ||
+      Array.isArray(routeGeometry) ||
+      routeGeometry.encoding !== 'ENCODED_POLYLINE' ||
+      decodeEncodedPolyline(routeGeometry.encodedPolyline) === null
+    ) {
+      throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE, {
+        message:
+          'Route geometry is incomplete or invalid, so no route line ' +
+          'can be drawn from it.',
+      });
+    }
+  }
   const arrival = new Date(arrivalMs);
   return Object.freeze({
     provider,
@@ -479,9 +559,13 @@ export function buildRouteEta({
         ? null
         : Math.max(0, durationSeconds - staticDurationSeconds),
     trafficAware: true,
-    // Encoded-polyline route line when the provider supplied one;
-    // null means no line was returned (never an invented one).
+    // Encoded-polyline route line when the provider supplied a valid
+    // one; null means no line (never an invented one), with the reason.
     routeGeometry: routeGeometry ?? null,
+    routeGeometryReason:
+      routeGeometry === null || routeGeometry === undefined
+        ? 'provider-omitted-geometry'
+        : null,
     departureTime: departureTime.toISOString(),
     estimatedArrivalTime: arrival.toISOString(),
     attribution,

@@ -87,3 +87,85 @@ requested; Maps billing/key activation remains a founder decision.
 Note: this head also carries the APEX-014/016 auth/secure-persistence
 local slice (backend index exports it, so it ships with the correction
 for a coherent tree); that slice is likewise unverified by Matrix.
+
+## Round 2 — new FAILED verdict at head efc7bfb (Builder remediation)
+
+Date: 31 Dec 2026. Local correction for PR3 retest: no merge, no
+deploy/publish, no spend, no live/integration claims, CI unverified.
+Launch remains NOT READY and this tree is NOT release-ready (see
+`CHECKPOINT.md`: APEX-045 wiring, Maps billing/key founder approval,
+native builds/real-device tests, full cross-platform Matrix gate,
+founder publish/spend/live decisions). Builder does not clear its own
+fixes — submitted for independent GPT Matrix re-verification.
+
+Findings addressed:
+
+1. **APEX-016 decision integrity** — quotes carry a `version`;
+   line/amount revisions bump it (`core/src/quote.js` `reviseQuote`).
+   Approval binds to the reviewed version: a carried
+   `reviewedVersion` (or the server-recorded fresh review from opening
+   the quote) that is not current is blocked `STALE_QUOTE_VERSION`,
+   stays Pending Review, emits no customer send and does not consume
+   the decisionId; a fresh review of the new version can then approve.
+   Idempotent replay and the approve-only send contract are preserved.
+2. **APEX-029 appointments** — strict validation
+   (`validateAppointment`, injectable `now`): real calendar date (no
+   Feb-30 rollover), explicit offset or valid IANA zone (DST-gap and
+   ambiguous wall times rejected), strictly future. Invalid/past is
+   flagged with an actionable reason, the quote stays Pending Review,
+   approval of a present-but-invalid appointment is blocked, and
+   Calendar/Maps effects (`enqueueAppointmentEffects`) enqueue nothing
+   for it; valid effects dedupe by quote+start.
+3. **APEX-018 response loss** — the client never claims "nothing was
+   sent" for a lost mutation response: outcome is reported unknown,
+   with `outcomeUnknown` and the idempotency key attached for status
+   reconciliation / safe retry with the SAME key. Server replay
+   reconciles to the committed outcome including the original pending
+   outbox entry; exactly one outbox entry, no duplicate send.
+4. **APEX-014 auth configuration** — unsafe overrides fail closed at
+   construction: production `cookieSecure: false`, non-https/wildcard/
+   path origins, public registration, unknown options (handler,
+   service, store, client), weak scrypt parameters (any environment;
+   production floor N≥32768), production in-memory store, effectively
+   disabled login rate limiting, and weak/degenerate encryption keys
+   all throw. Non-production test configurations still work.
+5. **APEX-052 feature flags** — the environment alias allowlist is an
+   own-key Map: inherited names (`toString`, `constructor`,
+   `hasOwnProperty`, `__proto__`, …) and inherited env/flag properties
+   are rejected/ignored at direct and factory entry points; only
+   allowlisted aliases canonicalise to production/development/test.
+   P0 features cannot be disabled through any entry point in any
+   environment; unknown flag-like keys still throw `UNKNOWN_FEATURE`.
+6. **APEX-024 route geometry** — encoded polylines are fully decoded
+   and validated (`decodeEncodedPolyline`): complete coordinate
+   pairs, lat/lng in range, no truncated continuation bytes, no
+   non-canonical padding, at least two points. Malformed/truncated
+   geometry is a typed `INVALID_RESPONSE`; absent geometry is an
+   honest `routeGeometry: null` with `routeGeometryReason`. Valid
+   geometry still returns as before.
+7. **APEX-019/020 holds** — atomic booking identity in the store
+   transaction: duplicate create for the same draft+slot (or same
+   create idempotency key) returns the same hold; overlapping
+   confirms beyond slot capacity (settings `maxConcurrentJobs`/
+   `maxOperatives`, default 1) are blocked `HOLD_SLOT_CONFLICT` with
+   no outbox entry and the transitionId unconsumed; retries with the
+   same key reconcile with no duplicate messages.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `npm test` — 80/80 pass (was 75; +5 round-2 regressions in
+  `core/test/matrix-pr3-round2-regressions.test.js`).
+- Backend: `npm test` — 116/116 pass (was 104; +12 round-2
+  regressions in `backend/test/matrix-pr3-round2-regressions.test.js`).
+- Existing tests updated only where round-2 policy is stricter:
+  P0-off now refused in development/test too (feature-flags, D6, PR3-4,
+  ETA-service tests), revise→approve now requires a fresh review
+  (auth-persistence), network-failure wording no longer claims
+  nothing was sent (frontend-client), and repeated-byte encryption
+  key fixtures replaced with strong synthetic keys (auth-persistence).
+  No test was weakened or deleted.
+
+Requested Matrix action: re-verify the seven round-2 findings against
+the new PR3 head, including negative fixtures. No live/Google/
+integration verification is claimed or requested; CI is unverified;
+launch remains NOT READY.

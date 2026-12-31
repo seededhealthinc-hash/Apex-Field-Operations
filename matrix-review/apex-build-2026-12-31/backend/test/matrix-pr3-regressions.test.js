@@ -361,12 +361,15 @@ test('PR3-4: inherited env values are not configuration (own-key only)', () => {
   const flags = featureFlagsFromEnv(inheritedFlag);
   assert.equal(flags.routing_eta, true);
 
-  // Own NODE_ENV=development still allows the local switch-off.
-  const ownDev = featureFlagsFromEnv({
-    NODE_ENV: 'development',
-    APEX_FEATURE_ROUTING_ETA: 'false',
-  });
-  assert.equal(ownDev.routing_eta, false);
+  // Round 2: even own NODE_ENV=development cannot switch P0 off.
+  assert.throws(
+    () =>
+      featureFlagsFromEnv({
+        NODE_ENV: 'development',
+        APEX_FEATURE_ROUTING_ETA: 'false',
+      }),
+    (e) => e.code === 'P0_FEATURE_DISABLED_IN_PRODUCTION',
+  );
 
   // Null-prototype env objects (how a scrubbed env may arrive) work.
   const nullProto = Object.create(null);

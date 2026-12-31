@@ -70,16 +70,19 @@ test('ETA service delegates to the provider when routing is enabled', async () =
   assert.equal(service.flags.live_customer_tracking, false);
 });
 
-test('ETA service enforces the flag on the server before calling the provider', async () => {
+test('ETA service enforces the flag on the server before calling the provider', () => {
   const provider = new MockRoutingProvider({ now: () => NOW, environment: 'development' });
-  const service = createEtaService({
-    provider,
-    flags: { routing_eta: false },
-    environment: 'development', now: () => NOW,
-  });
-  await assert.rejects(
-    () => service.getRouteEta(REQUEST),
-    (e) => e.code === 'FEATURE_DISABLED',
+  // Round 2: P0 routing cannot be switched off in any environment, so
+  // construction itself refuses — the provider is never called.
+  assert.throws(
+    () =>
+      createEtaService({
+        provider,
+        flags: { routing_eta: false },
+        environment: 'development',
+        now: () => NOW,
+      }),
+    (e) => e.code === 'P0_FEATURE_DISABLED_IN_PRODUCTION',
   );
   assert.equal(provider.calls.length, 0);
 });

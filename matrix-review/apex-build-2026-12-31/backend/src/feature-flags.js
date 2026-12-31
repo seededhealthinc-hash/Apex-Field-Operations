@@ -5,8 +5,9 @@ import { RoutingError, RoutingErrorCode } from './routing/errors.js';
  *
  * Rules:
  *  - P0 features are the product. `routing_eta` is P0, on by default, and
- *    production config validation refuses to switch it off — a flag must
- *    never be able to hide P0 in production.
+ *    NO entry point may switch a P0 feature off — not in production, not
+ *    in development/test, not via env, not via a raw flag object, and not
+ *    by naming an invalid/inherited environment (round 2).
  *  - P2 features are "Coming Soon": disabled by default, and a Coming Soon
  *    feature can never be classified P0 (registry validation enforces it).
  *  - Flags resolve on the server only, from server config / environment.
@@ -14,7 +15,12 @@ import { RoutingError, RoutingErrorCode } from './routing/errors.js';
  *    P2 feature on for itself.
  *  - Enabling a P2 feature in production takes two explicit server-side
  *    settings: the feature flag itself plus allowP2InProduction.
- *  - Environment handling fails closed (Matrix D6): names are normalised
+ *  - Environment handling fails closed (Matrix D6 + round 2): the alias
+ *    allowlist is a Map consulted by exact own key only, so inherited
+ *    Object.prototype names (toString, constructor, hasOwnProperty,
+ *    __proto__, …) are unknown environments and throw; only aliases in
+ *    the allowlist canonicalise, to exactly production/development/test.
+ *    Names are normalised
  *    ("Production", "PRODUCTION", "prod", "live", staging variants all mean
  *    production), an unknown/empty/non-string environment throws, an
  *    omitted environment derives from NODE_ENV and defaults to production
@@ -91,6 +97,18 @@ export function validateFeatureRegistry(registry = FEATURE_REGISTRY) {
     if (feature === null || typeof feature !== 'object') {
       throw new FeatureFlagError('INVALID_REGISTRY', `Feature "${name}" is malformed.`);
     }
+    // Own classification only: inherited priority/default/comingSoon
+    // (prototype chain) is not a registry declaration (round 2).
+    if (
+      !Object.hasOwn(feature, 'priority') ||
+      !Object.hasOwn(feature, 'defaultEnabled') ||
+      !Object.hasOwn(feature, 'comingSoon')
+    ) {
+      throw new FeatureFlagError(
+        'INVALID_REGISTRY',
+        `Feature "${name}" must declare its own priority, defaultEnabled and comingSoon.`,
+      );
+    }
     if (!Object.values(FeaturePriority).includes(feature.priority)) {
       throw new FeatureFlagError(
         'INVALID_REGISTRY',
@@ -160,7 +178,7 @@ export const Environment = Object.freeze({
   TEST: 'test',
 });
 
-const ENVIRONMENT_ALIASES = Object.freeze({
+const ENVIRONMENT_ALIASES = new Map(Object.entries({
   production: 'production',
   prod: 'production',
   live: 'production',
@@ -176,7 +194,7 @@ const ENVIRONMENT_ALIASES = Object.freeze({
   test: 'test',
   testing: 'test',
   ci: 'test',
-});
+}));
 
 /**
  * Normalise one environment name to production/development/test.
@@ -190,7 +208,7 @@ export function normalizeEnvironment(environment) {
       'Environment must be a non-empty string naming production, development or test.',
     );
   }
-  const canonical = ENVIRONMENT_ALIASES[environment.trim().toLowerCase()];
+  const canonical = ENVIRONMENT_ALIASES.get(environment.trim().toLowerCase());
   if (!canonical) {
     throw new FeatureFlagError(
       'INVALID_ENVIRONMENT',
@@ -221,6 +239,20 @@ export function resolveEffectiveEnvironment({ environment, nodeEnv } = {}) {
   }
   if (signals.includes(Environment.PRODUCTION)) return Environment.PRODUCTION;
   return signals[0] ?? Environment.PRODUCTION;
+}
+
+function assertKnownOptions(options, allowed, label) {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new FeatureFlagError('INVALID_OVERRIDES', `${label} options must be an object.`);
+  }
+  for (const key of Object.keys(options)) {
+    if (!allowed.includes(key)) {
+      throw new FeatureFlagError(
+        'INVALID_OVERRIDES',
+        `Unknown ${label} option "${key}"; refusing to ignore configuration.`,
+      );
+    }
+  }
 }
 
 function assertAllowP2IsBoolean(allowP2InProduction) {
@@ -271,6 +303,11 @@ function assertKnownFeature(name, registry) {
  * @returns {Readonly<Record<string, boolean>>} Frozen effective flags.
  */
 export function resolveFeatureFlags(options = {}) {
+  assertKnownOptions(
+    options,
+    ['serverOverrides', 'clientOverrides', 'environment', 'allowP2InProduction', 'registry'],
+    'feature-flag',
+  );
   const {
     serverOverrides = {},
     // Deliberately unused: client-supplied flags must never enable anything.
@@ -311,30 +348,44 @@ export function resolveFeatureFlags(options = {}) {
  *  - No P2 / Coming Soon feature may be on in production without the second
  *    explicit server opt-in.
  */
-export function validateResolvedFlags(
-  flags,
-  { environment, nodeEnv, allowP2InProduction = false, registry = FEATURE_REGISTRY } = {},
-) {
+export function validateResolvedFlags(flags, options = {}) {
+  assertKnownOptions(
+    options,
+    ['environment', 'nodeEnv', 'allowP2InProduction', 'registry'],
+    'feature-flag validation',
+  );
+  const {
+    environment,
+    nodeEnv,
+    allowP2InProduction = false,
+    registry = FEATURE_REGISTRY,
+  } = options;
   validateFeatureRegistry(registry);
   assertAllowP2IsBoolean(allowP2InProduction);
   validateFlagsObject(flags, registry);
   const effectiveEnvironment = resolveEffectiveEnvironment({ environment, nodeEnv });
 
-  if (effectiveEnvironment === Environment.PRODUCTION) {
-    for (const [name, feature] of Object.entries(registry)) {
-      const enabled = flags[name] ?? feature.defaultEnabled;
-      if (feature.priority === 'P0' && !enabled) {
-        throw new FeatureFlagError(
-          'P0_FEATURE_DISABLED_IN_PRODUCTION',
-          `P0 feature "${name}" cannot be disabled in production.`,
-        );
-      }
-      if ((feature.priority === 'P2' || feature.comingSoon) && enabled && allowP2InProduction !== true) {
-        throw new FeatureFlagError(
-          'P2_NOT_ALLOWED_IN_PRODUCTION',
-          `P2 feature "${name}" cannot be enabled in production without explicit server opt-in.`,
-        );
-      }
+  for (const [name, feature] of Object.entries(registry)) {
+    // Own keys only: an inherited flag value is not configuration.
+    const enabled = Object.hasOwn(flags, name) ? flags[name] : feature.defaultEnabled;
+    // Round 2: P0 cannot be disabled through any entry point, in any
+    // environment. (Code kept for compatibility with earlier rounds.)
+    if (feature.priority === 'P0' && !enabled) {
+      throw new FeatureFlagError(
+        'P0_FEATURE_DISABLED_IN_PRODUCTION',
+        `P0 feature "${name}" cannot be disabled.`,
+      );
+    }
+    if (
+      effectiveEnvironment === Environment.PRODUCTION &&
+      (feature.priority === 'P2' || feature.comingSoon) &&
+      enabled &&
+      allowP2InProduction !== true
+    ) {
+      throw new FeatureFlagError(
+        'P2_NOT_ALLOWED_IN_PRODUCTION',
+        `P2 feature "${name}" cannot be enabled in production without explicit server opt-in.`,
+      );
     }
   }
   return flags;
@@ -371,6 +422,7 @@ export function featureFlagsFromEnv(env = process.env, options = {}) {
       'Environment must be an object of environment variables.',
     );
   }
+  assertKnownOptions(options ?? {}, ['environment'], 'feature-flag env');
   const { environment } = options ?? {};
   const overrides = {};
   let allowP2InProduction = false;
@@ -431,25 +483,40 @@ export function isFeatureEnabled(flags, name, registry = FEATURE_REGISTRY, optio
   validateFeatureRegistry(registry);
   assertKnownFeature(name, registry);
   validateFlagsObject(flags, registry);
+  assertKnownOptions(
+    options ?? {},
+    ['environment', 'nodeEnv', 'allowP2InProduction'],
+    'feature-flag gate',
+  );
   const { environment, nodeEnv, allowP2InProduction = false } = options ?? {};
   assertAllowP2IsBoolean(allowP2InProduction);
   const effectiveEnvironment = resolveEffectiveEnvironment({ environment, nodeEnv });
   const feature = registry[name];
-  const enabled = flags[name] ?? feature.defaultEnabled;
-
-  if (effectiveEnvironment === Environment.PRODUCTION) {
-    if (feature.priority === 'P0' && !enabled) {
+  // Own keys only, and P0-off throws in every environment (round 2).
+  // Checking the whole registry (not just `name`) means a raw object
+  // with any P0 switched off fails closed at every gate.
+  for (const [flagName, flagFeature] of Object.entries(registry)) {
+    const flagEnabled = Object.hasOwn(flags, flagName)
+      ? flags[flagName]
+      : flagFeature.defaultEnabled;
+    if (flagFeature.priority === 'P0' && !flagEnabled) {
       throw new FeatureFlagError(
         'P0_FEATURE_DISABLED_IN_PRODUCTION',
-        `P0 feature "${name}" cannot be disabled in production.`,
+        `P0 feature "${flagName}" cannot be disabled.`,
       );
     }
-    if ((feature.priority === 'P2' || feature.comingSoon) && enabled && allowP2InProduction !== true) {
-      throw new FeatureFlagError(
-        'P2_NOT_ALLOWED_IN_PRODUCTION',
-        `P2 feature "${name}" cannot be enabled in production without explicit server opt-in.`,
-      );
-    }
+  }
+  const enabled = Object.hasOwn(flags, name) ? flags[name] : feature.defaultEnabled;
+  if (
+    effectiveEnvironment === Environment.PRODUCTION &&
+    (feature.priority === 'P2' || feature.comingSoon) &&
+    enabled &&
+    allowP2InProduction !== true
+  ) {
+    throw new FeatureFlagError(
+      'P2_NOT_ALLOWED_IN_PRODUCTION',
+      `P2 feature "${name}" cannot be enabled in production without explicit server opt-in.`,
+    );
   }
   return enabled;
 }

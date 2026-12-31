@@ -19,6 +19,7 @@ export { TtlCache } from './routing/cache.js';
 export {
   GoogleMapsRoutingAdapter,
   ROUTING_RESPONSE_LIMITS,
+  decodeEncodedPolyline,
   parseGoogleDuration,
 } from './routing/google-maps-adapter.js';
 export {
@@ -58,6 +59,7 @@ export {
   SESSION_POLICY,
   csrfTokenForSessionHash,
   normalizeEmail,
+  validateAppointment,
   validateRateCard,
 } from './domain/apex-service.js';
 export {

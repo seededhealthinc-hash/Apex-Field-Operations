@@ -270,14 +270,65 @@ export function inspectQuoteLines(lines) {
  * caller asks for. The total is recomputed from the lines, never trusted
  * from the caller.
  */
-export function createQuote({ id, customerId = null, lines = [] } = {}) {
+export function createQuote({ id, customerId = null, lines = [], version = 1 } = {}) {
   if (!id || typeof id !== 'string') {
     throw new TypeError('createQuote requires a string id.');
+  }
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new TypeError('createQuote version must be a positive integer.');
   }
   const inspected = inspectQuoteLines(lines);
   return frozenClone({
     id,
     customerId,
+    // Quote revision (APEX-016 round 2): approval binds to the version
+    // that was reviewed. Any line/amount revision bumps it (see
+    // reviseQuote), so a stale review can never approve a new amount.
+    version,
+    status: QuoteStatus.PENDING_REVIEW,
+    lines: inspected.lines,
+    isPriceComplete: inspected.isPriceComplete,
+    totalPence: inspected.totalPence,
+    priceIssues: inspected.issues,
+  });
+}
+
+/**
+ * Revise a quote's lines while it is still reviewable. Returns a new
+ * Pending Review quote; the version bumps whenever the inspected lines
+ * (and therefore the amount a reviewer saw) change in any way, so an
+ * approval carrying the old reviewed version is stale and blocked.
+ * A byte-identical re-save keeps the version (nothing changed).
+ */
+export function reviseQuote(quote, lines) {
+  if (
+    quote === null ||
+    typeof quote !== 'object' ||
+    typeof quote.id !== 'string' ||
+    quote.id === ''
+  ) {
+    throw new TypeError('reviseQuote requires a quote with a string id.');
+  }
+  if (!APPROVABLE_STATUSES.has(quote.status)) {
+    throw new QuoteApprovalBlockedError([
+      {
+        code: 'INVALID_STATUS',
+        lineIndex: null,
+        message:
+          `This quote is "${String(quote.status ?? 'unknown')}" and cannot be revised. ` +
+          'Only a Pending Review or Change Requested quote can be revised.',
+      },
+    ]);
+  }
+  const currentVersion =
+    Number.isSafeInteger(quote.version) && quote.version >= 1 ? quote.version : 1;
+  const inspected = inspectQuoteLines(lines);
+  const changed =
+    JSON.stringify(inspected.lines) !== JSON.stringify(quote.lines ?? []) ||
+    inspected.totalPence !== (quote.totalPence ?? null);
+  return frozenClone({
+    ...quote,
+    version: changed ? currentVersion + 1 : currentVersion,
     status: QuoteStatus.PENDING_REVIEW,
     lines: inspected.lines,
     isPriceComplete: inspected.isPriceComplete,

@@ -20,12 +20,22 @@ import {
   createDecisionState,
   createHold,
   createQuote,
+  parseStrictIsoInstant,
+  reviseQuote,
+  sameSlotInstant,
+  slotsOverlap,
   transitionHold,
   validateSettings,
 } from '../../../core/src/index.js';
 import { ApexError } from '../auth/errors.js';
-import { hashPassword, validatePassword, verifyPassword } from '../auth/passwords.js';
+import {
+  hashPassword,
+  validatePassword,
+  validateScryptParams,
+  verifyPassword,
+} from '../auth/passwords.js';
 import { RateLimiter } from '../auth/rate-limit.js';
+import { Environment, resolveEffectiveEnvironment } from '../feature-flags.js';
 
 export const Role = Object.freeze({ OWNER: 'owner', OPERATIVE: 'operative' });
 export const MAX_USERS_PER_ACCOUNT = 5; // Apex serves 1-5 operatives.
@@ -144,21 +154,331 @@ function publicAccount(account) {
   };
 }
 
+
+// ---- Appointment validation (APEX-029, round 2) ----
+//
+// Strict, no silent rollover: an appointment is valid only as
+//   - a strict ISO instant with Z or an explicit ±HH:MM offset, or
+//   - a strict local date-time plus a valid IANA time zone (separate
+//     field or a trailing [Zone] suffix),
+// naming a real calendar date/time (30 Feb, 31 Apr, 24:00, leap
+// seconds and DST-gap wall times are rejected, never rolled over),
+// and strictly in the future relative to the injectable `now`.
+// Anything else is not valid, carries an actionable reason, leaves the
+// quote in Pending Review, and blocks Calendar/Maps effects.
+
+const LOCAL_DATE_TIME = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
+
+function isValidIanaTimeZone(zone) {
+  if (typeof zone !== 'string' || zone === '') return false;
+  if (zone === 'UTC' || /^Etc\/GMT([+-]\d{1,2})?$/.test(zone)) return true;
+  try {
+    return Intl.supportedValuesOf('timeZone').includes(zone);
+  } catch {
+    return false;
+  }
+}
+
+function zoneParts(instantMs, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(instantMs));
+  const get = (type) => Number(parts.find((part) => part.type === type)?.value);
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour') % 24,
+    minute: get('minute'),
+    second: get('second'),
+  };
+}
+
+function wallTimeToInstants(wall, timeZone) {
+  // Every instant whose wall time in `timeZone` equals `wall`:
+  // 0 = DST gap (does not exist), 2 = fall-back ambiguity.
+  const wallAsUtcMs = Date.UTC(
+    wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second,
+  );
+  const candidates = new Set();
+  for (const guessOffsetMs of [-14 * 3600_000, 0, 14 * 3600_000]) {
+    let candidate = wallAsUtcMs + guessOffsetMs;
+    for (let i = 0; i < 3; i += 1) {
+      const parts = zoneParts(candidate, timeZone);
+      const partsAsUtcMs = Date.UTC(
+        parts.year, parts.month - 1, parts.day,
+        parts.hour, parts.minute, parts.second,
+      );
+      const next = candidate + (wallAsUtcMs - partsAsUtcMs);
+      if (next === candidate) break;
+      candidate = next;
+    }
+    const parts = zoneParts(candidate, timeZone);
+    if (
+      parts.year === wall.year && parts.month === wall.month &&
+      parts.day === wall.day && parts.hour === wall.hour &&
+      parts.minute === wall.minute && parts.second === wall.second
+    ) {
+      candidates.add(candidate);
+    }
+  }
+  return [...candidates].sort((a, b) => a - b);
+}
+
+export function validateAppointment(appointmentAt, { now = new Date(), timeZone = null } = {}) {
+  const nowMs =
+    now instanceof Date ? now.getTime()
+    : typeof now === 'number' ? now
+    : Date.parse(now);
+  if (!Number.isFinite(nowMs)) throw new TypeError('validateAppointment requires a valid now.');
+  const issue = (code, message) => ({
+    valid: false,
+    startsAt: null,
+    timeZone: typeof timeZone === 'string' ? timeZone : null,
+    issues: [{ code, message }],
+  });
+
+  if (appointmentAt === null || appointmentAt === undefined ||
+      (typeof appointmentAt === 'string' && appointmentAt.trim() === '')) {
+    return issue(
+      'APPOINTMENT_MISSING',
+      'Add an appointment date and time with a timezone before this can be booked.',
+    );
+  }
+  if (typeof appointmentAt !== 'string') {
+    return issue('APPOINTMENT_INVALID', 'Appointment time must be text in ISO format with a timezone.');
+  }
+  let value = appointmentAt.trim();
+  let zone = timeZone ?? null;
+  const bracket = /^(.*)\[([^\[\]]+)\]$/.exec(value);
+  if (bracket) {
+    value = bracket[1];
+    if (zone !== null && zone !== bracket[2]) {
+      return issue(
+        'APPOINTMENT_TIMEZONE_MISMATCH',
+        'The appointment timezone is stated two different ways; keep one and check it.',
+      );
+    }
+    zone = bracket[2];
+  }
+  if (zone !== null && !isValidIanaTimeZone(zone)) {
+    return issue(
+      'APPOINTMENT_TIMEZONE_INVALID',
+      `"${String(zone)}" is not a valid timezone. Use an IANA name such as Europe/London, or an explicit offset such as +01:00.`,
+    );
+  }
+
+  let startsAtMs = parseStrictIsoInstant(value);
+  if (startsAtMs !== null) {
+    if (zone !== null) {
+      // Offset and zone must agree on the wall time.
+      const local = LOCAL_DATE_TIME.exec(value.slice(0, 19));
+      const parts = zoneParts(startsAtMs, zone);
+      const [y, mo, d] = value.slice(0, 10).split('-').map(Number);
+      if (
+        !local || parts.year !== y || parts.month !== mo || parts.day !== d ||
+        parts.hour !== Number(local[2]) || parts.minute !== Number(local[3]) ||
+        parts.second !== Number(local[4] ?? 0)
+      ) {
+        return issue(
+          'APPOINTMENT_TIMEZONE_MISMATCH',
+          'The appointment offset does not match its timezone; check the date, time and timezone.',
+        );
+      }
+    }
+  } else {
+    const local = LOCAL_DATE_TIME.exec(value);
+    if (!local) {
+      const datePart = /^(\d{4}-\d{2}-\d{2})T/.exec(value);
+      if (datePart && parseStrictIsoInstant(`${datePart[1]}T00:00:00Z`) === null) {
+        return issue(
+          'APPOINTMENT_INVALID_DATE',
+          'That appointment date does not exist; check the day and month.',
+        );
+      }
+      return issue(
+        'APPOINTMENT_INVALID',
+        'Appointment must be a real date and time with a timezone, e.g. 2027-01-06T09:00:00Z, 2027-01-06T09:00:00+00:00, or 2027-01-06T09:00:00 with timezone Europe/London.',
+      );
+    }
+    // Calendar reality check (no Feb-30 rollover) via the strict parser.
+    if (
+      parseStrictIsoInstant(
+        `${local[1]}T${local[2]}:${local[3]}:${local[4] ?? '00'}Z`,
+      ) === null
+    ) {
+      return issue(
+        'APPOINTMENT_INVALID_DATE',
+        'That appointment date does not exist; check the day, month and time.',
+      );
+    }
+    if (zone === null) {
+      return issue(
+        'APPOINTMENT_TIMEZONE_MISSING',
+        'Add a timezone to the appointment (for example Europe/London) or use an offset such as +00:00.',
+      );
+    }
+    const [year, month, day] = local[1].split('-').map(Number);
+    const wall = {
+      year, month, day,
+      hour: Number(local[2]), minute: Number(local[3]),
+      second: Number(local[4] ?? 0),
+    };
+    const instants = wallTimeToInstants(wall, zone);
+    if (instants.length === 0) {
+      return issue(
+        'APPOINTMENT_INVALID_DATE',
+        'That appointment time does not exist in its timezone (clock change); choose a different time.',
+      );
+    }
+    if (instants.length > 1) {
+      return issue(
+        'APPOINTMENT_AMBIGUOUS',
+        'That appointment time happens twice in its timezone (clock change); use an explicit offset such as +00:00 or +01:00 to say which one.',
+      );
+    }
+    [startsAtMs] = instants;
+    if (local[5] !== undefined) {
+      startsAtMs += Number((local[5] + '000').slice(0, 3));
+    }
+  }
+
+  if (startsAtMs <= nowMs) {
+    return {
+      valid: false,
+      startsAt: new Date(startsAtMs).toISOString(),
+      timeZone: zone,
+      issues: [{
+        code: 'APPOINTMENT_IN_PAST',
+        message: 'That appointment is in the past; choose a future date and time.',
+      }],
+    };
+  }
+  return {
+    valid: true,
+    startsAt: new Date(startsAtMs).toISOString(),
+    timeZone: zone,
+    issues: [],
+  };
+}
+
 export class ApexService {
   #store;
   #now;
   #scryptParams;
   #loginLimiter;
   #dummyHashPromise = null;
+  #environment;
 
-  constructor({
-    store,
-    now = () => new Date(),
-    scryptParams = undefined,
-    loginRateLimit = undefined,
-  } = {}) {
+  constructor(options = {}) {
+    // Round 2 (APEX-014): unsafe/unknown auth configuration fails
+    // closed at construction. Unknown overrides (sessionSecret,
+    // disableCsrf, cookieSecure, …) are refused, never ignored; weak
+    // scrypt parameters throw immediately in every environment; and
+    // when production is named (option or NODE_ENV) the store must be
+    // encrypted-persistent, scrypt must meet the production floor and
+    // the login limiter must stay strict.
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new ApexError('UNSAFE_CONFIGURATION', 'ApexService options must be an object.', {
+        status: 500,
+      });
+    }
+    for (const key of Object.keys(options)) {
+      if (!['store', 'now', 'scryptParams', 'loginRateLimit', 'environment'].includes(key)) {
+        throw new ApexError(
+          'UNSAFE_CONFIGURATION',
+          `Unknown ApexService option "${key}"; refusing to ignore configuration.`,
+          { status: 500 },
+        );
+      }
+    }
+    const {
+      store,
+      now = () => new Date(),
+      scryptParams = undefined,
+      loginRateLimit = undefined,
+      environment = undefined,
+    } = options;
     if (!store || typeof store.transact !== 'function' || typeof store.read !== 'function') {
       throw new TypeError('ApexService requires a secure store (read/transact).');
+    }
+    if (typeof now !== 'function') {
+      throw new ApexError('UNSAFE_CONFIGURATION', 'now must be a function.', { status: 500 });
+    }
+    const environmentNamed =
+      environment !== undefined || process.env.NODE_ENV !== undefined;
+    this.#environment = environmentNamed
+      ? resolveEffectiveEnvironment({ environment })
+      : null;
+    const production = this.#environment === Environment.PRODUCTION;
+    // Validates bounds + unknown keys now, not at first login.
+    const effectiveScrypt = validateScryptParams(scryptParams ?? {});
+    if (production && effectiveScrypt.N < 32768) {
+      throw new ApexError(
+        'UNSAFE_CONFIGURATION',
+        'Production password hashing requires scrypt N of at least 32768.',
+        { status: 500 },
+      );
+    }
+    if (production && store.persistentEncrypted !== true) {
+      throw new ApexError(
+        'SECURE_STORE_REQUIRED_IN_PRODUCTION',
+        'Production requires encrypted persistent storage; in-memory state is refused.',
+        { status: 500 },
+      );
+    }
+    if (
+      loginRateLimit !== undefined &&
+      (loginRateLimit === null ||
+        typeof loginRateLimit !== 'object' ||
+        Array.isArray(loginRateLimit))
+    ) {
+      throw new ApexError('UNSAFE_CONFIGURATION', 'loginRateLimit must be an object.', {
+        status: 500,
+      });
+    }
+    for (const key of Object.keys(loginRateLimit ?? {})) {
+      if (!['maxAttempts', 'windowMs', 'maxEntries'].includes(key)) {
+        throw new ApexError(
+          'UNSAFE_CONFIGURATION',
+          `Unknown loginRateLimit option "${key}"; refusing to ignore configuration.`,
+          { status: 500 },
+        );
+      }
+    }
+    const maxAttempts = loginRateLimit?.maxAttempts ?? 5;
+    const windowMs = loginRateLimit?.windowMs ?? 15 * 60 * 1000;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 20) {
+      throw new ApexError(
+        'UNSAFE_CONFIGURATION',
+        'Login rate limit maxAttempts must be between 1 and 20; it cannot be effectively disabled.',
+        { status: 500 },
+      );
+    }
+    if (production && (maxAttempts > 10 || windowMs < 60 * 1000)) {
+      throw new ApexError(
+        'UNSAFE_CONFIGURATION',
+        'Production login rate limiting requires at most 10 attempts per window of at least 60 seconds.',
+        { status: 500 },
+      );
+    }
+    if (
+      production &&
+      loginRateLimit?.maxEntries !== undefined &&
+      (!Number.isInteger(loginRateLimit.maxEntries) || loginRateLimit.maxEntries < 1000)
+    ) {
+      throw new ApexError(
+        'UNSAFE_CONFIGURATION',
+        'Production login rate limiter must retain at least 1000 entries.',
+        { status: 500 },
+      );
     }
     this.#store = store;
     this.#now = now;
@@ -169,6 +489,10 @@ export class ApexService {
       ...(loginRateLimit ?? {}),
       now: () => this.#now().getTime(),
     });
+  }
+
+  get environment() {
+    return this.#environment;
   }
 
   #nowIso() {
@@ -733,14 +1057,23 @@ export class ApexService {
       summary: cleanString(jobInput.summary, { label: 'Job summary', max: 2000, required: true }),
       siteAddress: cleanString(jobInput.siteAddress, { label: 'Site address', max: 300 }),
       sitePostcode: cleanString(jobInput.sitePostcode, { label: 'Site postcode', max: 12 }),
-      appointmentAt: cleanString(jobInput.appointmentAt, { label: 'Appointment time', max: 64 }),
+      appointmentAt: cleanString(jobInput.appointmentAt, { label: 'Appointment time', max: 96 }),
+      appointmentTimeZone: cleanString(
+        jobInput.appointmentTimeZone ?? jobInput.timeZone ?? jobInput.timezone,
+        { label: 'Appointment timezone', max: 64 },
+      ),
       photoFilename: cleanString(jobInput.photoFilename, { label: 'Photo filename', max: 200 }),
     };
-    // APEX-029 direction: a missing/invalid appointment never blocks the
-    // quote reaching Pending Review, but it is flagged and nothing may
-    // create a calendar event or route for it until it is fixed.
-    const appointmentValid =
-      job.appointmentAt !== null && !Number.isNaN(Date.parse(job.appointmentAt));
+    // APEX-029 (round 2): strict appointment validation — real calendar
+    // date, explicit offset or valid IANA zone, strictly future. A
+    // missing/invalid/past appointment never blocks the quote reaching
+    // Pending Review, but it is flagged with an actionable reason,
+    // approval of a present-but-invalid appointment is blocked, and no
+    // Calendar/Maps effect may be enqueued for it until it is fixed.
+    const appointment = validateAppointment(job.appointmentAt, {
+      now: this.#now(),
+      timeZone: job.appointmentTimeZone,
+    });
     if (!Array.isArray(input.lines)) {
       fail('INVALID_INPUT', 'Quote lines must be a list.', 422);
     }
@@ -759,9 +1092,13 @@ export class ApexService {
         createdBy: principal.userId,
         customer,
         job,
-        appointmentValid,
+        appointmentValid: appointment.valid,
+        appointment: structuredClone(appointment),
         quote: structuredClone(quote),
         decisionState: structuredClone(createDecisionState({ quoteId: id })),
+        // Creator reviewed version 1 by entering it; everyone else must
+        // open the quote (getQuote) or carry the reviewed version.
+        reviewedVersionByUser: { [principal.userId]: quote.version },
         version: 1,
         createdAt: at,
         updatedAt: at,
@@ -811,10 +1148,19 @@ export class ApexService {
     });
   }
 
+  /**
+   * Opening a quote is the deliberate fresh review (APEX-016 round 2):
+   * it records the version this user saw, which approval then binds to.
+   */
   async getQuote(principal, quoteId) {
-    return this.#store.read((state) => ({
-      quote: quoteDetail(this.#ownQuote(state, principal, quoteId)),
-    }));
+    return this.#store.transact((state) => {
+      const record = this.#ownQuote(state, principal, quoteId);
+      record.reviewedVersionByUser = {
+        ...(record.reviewedVersionByUser ?? {}),
+        [principal.userId]: quoteVersionOf(record),
+      };
+      return { quote: quoteDetail(record, principal) };
+    });
   }
 
   /** Revise lines while Pending Review / Change Requested; back to Pending. */
@@ -834,7 +1180,11 @@ export class ApexService {
       }
       let revised;
       try {
-        revised = createQuote({ id: record.id, customerId: null, lines: input.lines });
+        // Core revision bumps quote.version when lines/amount change,
+        // which stales every earlier review (round 2). Revising is not
+        // itself a review: approval needs a fresh getQuote or the new
+        // reviewed version carried explicitly.
+        revised = reviseQuote(record.quote, input.lines);
       } catch (error) {
         fail('QUOTE_INVALID', error.message, 422);
       }
@@ -852,8 +1202,122 @@ export class ApexService {
         outcome: 'applied',
         at,
       });
-      return { quote: quoteDetail(record) };
+      return { quote: quoteDetail(record, principal) };
     });
+  }
+
+  /** Fix/replace the appointment while reviewable; revalidates strictly. */
+  async reviseQuoteAppointment(principal, quoteId, input = {}) {
+    requireObject(input, 'Appointment revision');
+    rejectForbiddenFields(input, ['accountId', 'status'], 'Appointment revision');
+    const appointmentAt = cleanString(input.appointmentAt, {
+      label: 'Appointment time',
+      max: 96,
+    });
+    const appointmentTimeZone = cleanString(
+      input.appointmentTimeZone ?? input.timeZone ?? input.timezone,
+      { label: 'Appointment timezone', max: 64 },
+    );
+    const appointment = validateAppointment(appointmentAt, {
+      now: this.#now(),
+      timeZone: appointmentTimeZone,
+    });
+    const at = this.#nowIso();
+    return this.#store.transact((state) => {
+      const record = this.#ownQuote(state, principal, quoteId);
+      if (!['Pending Review', 'Change Requested'].includes(record.quote.status)) {
+        fail(
+          'QUOTE_NOT_REVISABLE',
+          `This quote is "${record.quote.status}" and its appointment cannot be revised.`,
+          409,
+        );
+      }
+      record.job = { ...record.job, appointmentAt, appointmentTimeZone };
+      record.appointment = structuredClone(appointment);
+      record.appointmentValid = appointment.valid;
+      record.version += 1;
+      record.updatedAt = at;
+      audit(state, {
+        accountId: principal.accountId,
+        actorUserId: principal.userId,
+        action: 'quote.appointment_revised',
+        entityId: record.id,
+        outcome: appointment.valid ? 'applied' : 'flagged-invalid',
+        at,
+      });
+      return { quote: quoteDetail(record, principal) };
+    });
+  }
+
+  /**
+   * Downstream Calendar/Maps effects for an approved quote's
+   * appointment (APEX-029 round 2). Revalidates at enqueue time: an
+   * invalid/past/missing appointment enqueues nothing and throws a
+   * typed, actionable error. Valid effects dedupe by quote+start, so
+   * retries never duplicate them.
+   */
+  async enqueueAppointmentEffects(principal, quoteId, input = {}) {
+    requireObject(input, 'Appointment effects');
+    const at = this.#nowIso();
+    const outcome = await this.#store.transact((state) => {
+      const record = this.#ownQuote(state, principal, quoteId);
+      const appointment = validateAppointment(record.job.appointmentAt, {
+        now: this.#now(),
+        timeZone: record.job.appointmentTimeZone ?? null,
+      });
+      record.appointment = structuredClone(appointment);
+      record.appointmentValid = appointment.valid;
+      if (!appointment.valid) {
+        return { blocked: true, appointment, quote: quoteDetail(record, principal) };
+      }
+      if (!['Approved', 'Auto-confirmed'].includes(record.quote.status)) {
+        return {
+          blocked: true,
+          code: 'QUOTE_NOT_APPROVED',
+          reason:
+            'Calendar and route effects are only created once the quote is approved; ' +
+            `this quote is "${record.quote.status}".`,
+          appointment,
+          quote: quoteDetail(record, principal),
+        };
+      }
+      const effects = ['calendar-event', 'maps-route'].map((kind) => ({
+        kind,
+        outboxId: enqueueOutbox(state, {
+          accountId: principal.accountId,
+          dedupeKey: `appointment:${kind}:${record.id}:${appointment.startsAt}`,
+          kind,
+          entityId: record.id,
+          payload: {
+            quoteId: record.id,
+            appointmentStartsAt: appointment.startsAt,
+            appointmentTimeZone: appointment.timeZone,
+            sitePostcode: record.job.sitePostcode,
+          },
+          at,
+        }),
+        status: 'pending',
+      }));
+      audit(state, {
+        accountId: principal.accountId,
+        actorUserId: principal.userId,
+        action: 'quote.appointment_effects_enqueued',
+        entityId: record.id,
+        outcome: 'applied',
+        at,
+      });
+      return { applied: true, appointment, effects, quote: quoteDetail(record, principal) };
+    });
+    if (outcome.blocked) {
+      fail(
+        outcome.code ?? 'APPOINTMENT_INVALID',
+        outcome.reason ??
+          outcome.appointment.issues.map((entry) => entry.message).join(' '),
+        409,
+        outcome.appointment.issues,
+      );
+    }
+    return outcome;
   }
 
   /**
@@ -873,33 +1337,111 @@ export class ApexService {
         422,
       );
     }
+    // APEX-016 round 2: the reviewed version the approver saw, carried
+    // explicitly or recorded server-side by their last fresh review.
+    const carriedReviewedVersion =
+      input.reviewedVersion ?? input.expectedVersion ?? input.quoteVersion ?? input.version;
     const cleanNote = cleanString(note, { label: 'Change note', max: 1000 });
     const at = this.#nowIso();
     const outcome = await this.#store.transact((state) => {
       const record = this.#ownQuote(state, principal, quoteId);
+      const currentVersion = quoteVersionOf(record);
+      const recordedReview =
+        record.reviewedVersionByUser?.[principal.userId] ??
+        (record.createdBy === principal.userId && currentVersion === 1 ? 1 : null);
+      const reviewedVersion = carriedReviewedVersion ?? recordedReview ?? undefined;
+      const alreadyProcessed =
+        record.decisionState.processedDecisionIds.includes(decisionId);
+      const duplicateOutcome = type === 'approve' && record.quote.status === 'Approved';
+
+      // APEX-029 round 2: a present-but-invalid/past appointment blocks
+      // approval (quote stays Pending Review, no send, decisionId not
+      // consumed) until the appointment is fixed. A missing appointment
+      // does not block quoting. Replays/duplicates reconcile first.
+      if (type === 'approve' && !alreadyProcessed && !duplicateOutcome &&
+          record.job.appointmentAt) {
+        const appointment = validateAppointment(record.job.appointmentAt, {
+          now: this.#now(),
+          timeZone: record.job.appointmentTimeZone ?? null,
+        });
+        record.appointment = structuredClone(appointment);
+        record.appointmentValid = appointment.valid;
+        if (!appointment.valid) {
+          return {
+            blocked: true,
+            code: 'APPOINTMENT_INVALID',
+            reason:
+              'This quote cannot be approved yet: ' +
+              appointment.issues.map((entry) => entry.message).join(' '),
+            issues: appointment.issues,
+            quote: quoteDetail(record, principal),
+          };
+        }
+      }
+
+      // No review of any version and none carried: approval would be
+      // blind. Blocked (not consumed) until a fresh review happens.
+      if (type === 'approve' && !alreadyProcessed && !duplicateOutcome &&
+          reviewedVersion === undefined &&
+          ['Pending Review', 'Change Requested'].includes(record.quote.status)) {
+        const message =
+          `Review the current quote (version ${currentVersion}) before approving it; ` +
+          'nothing was sent.';
+        return {
+          blocked: true,
+          code: 'STALE_QUOTE_VERSION',
+          reason: message,
+          issues: [{ code: 'STALE_QUOTE_VERSION', lineIndex: null, message }],
+          quote: quoteDetail(record, principal),
+        };
+      }
+
       const result = applyDecision(record.decisionState, {
         decisionId,
         type,
-        quote: record.quote,
+        quote: { ...record.quote, version: currentVersion },
         note: cleanNote,
         at,
+        reviewedVersion,
       });
       if (result.blocked) {
         // Blocked: nothing persisted, decisionId not consumed (core
-        // guarantee), so fixing the price and retrying the same key works.
+        // guarantee), so fixing the price/appointment, or freshly
+        // reviewing the new version, and retrying the same key works.
         return {
           blocked: true,
           code: result.code ?? 'DECISION_BLOCKED',
           reason: result.reason,
           issues: result.issues ?? [],
-          quote: quoteDetail(record),
+          quote: quoteDetail(record, principal),
         };
       }
       if (result.duplicate) {
-        return { duplicate: true, reason: result.reason, quote: quoteDetail(record) };
+        // APEX-018 round 2: a replay reconciles to the committed
+        // outcome — including the original pending customer send — so
+        // a client that lost the first response learns the truth and
+        // never sends twice.
+        const existingSend = Object.values(state.outbox).find(
+          (entry) =>
+            entry.accountId === principal.accountId &&
+            entry.kind === 'customer-quote-approved' &&
+            entry.entityId === record.id,
+        );
+        return {
+          duplicate: true,
+          reconciled: true,
+          decisionId,
+          status: record.quote.status,
+          quoteVersion: currentVersion,
+          reason: result.reason,
+          quote: quoteDetail(record, principal),
+          customerSend: existingSend
+            ? { outboxId: existingSend.id, status: existingSend.status }
+            : null,
+        };
       }
       record.decisionState = structuredClone(result.state);
-      record.quote = { ...record.quote, status: result.state.status };
+      record.quote = { ...record.quote, status: result.state.status, version: currentVersion };
       record.version += 1;
       record.updatedAt = at;
       let outboxId = null;
@@ -912,8 +1454,10 @@ export class ApexService {
           entityId: record.id,
           payload: {
             quoteId: record.id,
+            quoteVersion: currentVersion,
             template: 'quote-approved',
             totalPence: record.quote.totalPence,
+            appointmentStartsAt: record.appointment?.startsAt ?? null,
             // Recipient is resolved by the sender from the stored record
             // at delivery time, never from client input.
             recipientSource: 'stored-customer-email',
@@ -932,7 +1476,10 @@ export class ApexService {
       });
       return {
         applied: true,
-        quote: quoteDetail(record),
+        decisionId,
+        status: record.quote.status,
+        quoteVersion: currentVersion,
+        quote: quoteDetail(record, principal),
         customerSend: type === 'approve' ? { outboxId, status: 'pending' } : null,
       };
     });
@@ -947,20 +1494,67 @@ export class ApexService {
   async createHoldRecord(principal, input = {}) {
     requireObject(input, 'Hold');
     rejectForbiddenFields(input, ['accountId', 'status'], 'Hold');
+    const createKey = input.idempotencyKey ?? input.createId ?? null;
+    if (createKey !== null && (typeof createKey !== 'string' || !ID_RE.test(createKey))) {
+      fail(
+        'HOLD_CREATE_ID_INVALID',
+        'A hold idempotencyKey (8-128 letters/numbers/-/_) is required to be valid when supplied.',
+        422,
+      );
+    }
     const at = this.#nowIso();
     return this.#store.transact((state) => {
       const quote = this.#ownQuote(state, principal, input.quoteId);
-      const id = `hold_${randomUUID()}`;
-      let hold;
+      // Validate the slot before identity checks (typed, no state change).
+      let probe;
       try {
-        hold = createHold({ id, quoteId: quote.id, slot: input.slot });
+        probe = createHold({ id: 'hold_probe', quoteId: quote.id, slot: input.slot });
       } catch (error) {
         fail('HOLD_INVALID', error.message, 422);
       }
+      const mine = Object.values(state.holds).filter(
+        (record) => record.accountId === principal.accountId,
+      );
+      // APEX-019/020 round 2: atomic booking identity. The same create
+      // key, or the same draft+slot while a hold is still active,
+      // returns the SAME hold — never a second confirmable hold that
+      // could enqueue a second customer message.
+      const byKey = createKey
+        ? mine.find((record) => record.createIdempotencyKey === createKey)
+        : null;
+      if (byKey) {
+        return {
+          duplicate: true,
+          reconciled: true,
+          reason: 'That hold was already created; returning the existing hold.',
+          hold: holdDetail(byKey),
+        };
+      }
+      const duplicate = mine.find(
+        (record) =>
+          record.hold.quoteId === quote.id &&
+          record.hold.status !== 'Cancelled' &&
+          (sameSlotInstant(record.hold.slot, probe.slot) ||
+            (record.hold.alternativeSlot &&
+              sameSlotInstant(record.hold.alternativeSlot, probe.slot))),
+      );
+      if (duplicate) {
+        return {
+          duplicate: true,
+          reconciled: true,
+          reason:
+            'A hold already exists for this quote and slot; returning it ' +
+            'instead of creating a second one.',
+          hold: holdDetail(duplicate),
+        };
+      }
+      const id = `hold_${randomUUID()}`;
+      const hold = createHold({ id, quoteId: quote.id, slot: input.slot });
       const record = {
         id,
         accountId: principal.accountId,
         createdBy: principal.userId,
+        createIdempotencyKey: createKey,
         hold: structuredClone(hold),
         processedTransitionIds: [],
         version: 1,
@@ -976,7 +1570,7 @@ export class ApexService {
         outcome: 'applied',
         at,
       });
-      return { hold: holdDetail(record) };
+      return { applied: true, hold: holdDetail(record) };
     });
   }
 
@@ -1012,10 +1606,17 @@ export class ApexService {
     const outcome = await this.#store.transact((state) => {
       const record = this.#ownHold(state, principal, holdId);
       if (record.processedTransitionIds.includes(transitionId)) {
+        const existingSend = Object.values(state.outbox).find(
+          (entry) => entry.dedupeKey === `hold-transition:${record.id}:${transitionId}`,
+        );
         return {
           duplicate: true,
+          reconciled: true,
           reason: 'That hold decision was already processed; no duplicate customer send.',
           hold: holdDetail(record),
+          customerSend: existingSend
+            ? { outboxId: existingSend.id, status: existingSend.status }
+            : null,
         };
       }
       const result = transitionHold(record.hold, { action, alternativeSlot, at });
@@ -1029,6 +1630,41 @@ export class ApexService {
       }
       if (result.duplicate) {
         return { duplicate: true, reason: result.reason, hold: holdDetail(record) };
+      }
+      // APEX-019/020 round 2: slot capacity is enforced atomically in
+      // the same transaction. Overlapping Confirmed holds for this
+      // account may not exceed capacity (settings maxConcurrentJobs /
+      // maxOperatives, default 1). The loser stays Held, its
+      // transitionId is not consumed, and nothing is enqueued.
+      if (action === 'confirm') {
+        const capacityValue =
+          state.settingsByAccount[principal.accountId]?.value?.capacity;
+        const capacity =
+          Number.isInteger(capacityValue?.maxConcurrentJobs) &&
+          capacityValue.maxConcurrentJobs >= 1
+            ? capacityValue.maxConcurrentJobs
+            : Number.isInteger(capacityValue?.maxOperatives) &&
+                capacityValue.maxOperatives >= 1
+              ? capacityValue.maxOperatives
+              : 1;
+        const bookedSlot = result.hold.slot;
+        const overlappingConfirmed = Object.values(state.holds).filter(
+          (other) =>
+            other.id !== record.id &&
+            other.accountId === principal.accountId &&
+            other.hold.status === 'Confirmed' &&
+            slotsOverlap(other.hold.slot, bookedSlot),
+        );
+        if (overlappingConfirmed.length >= capacity) {
+          return {
+            blocked: true,
+            code: 'HOLD_SLOT_CONFLICT',
+            reason:
+              'That slot is already booked at full capacity for this account. ' +
+              'Offer an alternative slot instead; nothing was sent.',
+            hold: holdDetail(record),
+          };
+        }
       }
       record.hold = structuredClone(result.hold);
       record.processedTransitionIds.push(transitionId);
@@ -1096,6 +1732,12 @@ function enqueueOutbox(state, { accountId, dedupeKey, kind, entityId, payload, a
   return entry.id;
 }
 
+function quoteVersionOf(record) {
+  return Number.isSafeInteger(record.quote?.version) && record.quote.version >= 1
+    ? record.quote.version
+    : 1;
+}
+
 /** APEX-015 whitelist: no customer phone/email or full address in lists. */
 function quoteListItem(record) {
   return {
@@ -1106,7 +1748,11 @@ function quoteListItem(record) {
     summary: record.job.summary,
     sitePostcode: record.job.sitePostcode,
     appointmentAt: record.job.appointmentAt,
+    appointmentTimeZone: record.job.appointmentTimeZone ?? null,
     appointmentValid: record.appointmentValid,
+    appointmentStartsAt: record.appointment?.startsAt ?? null,
+    appointmentIssues: structuredClone(record.appointment?.issues ?? []),
+    quoteVersion: quoteVersionOf(record),
     isPriceComplete: record.quote.isPriceComplete,
     totalPence: record.quote.totalPence,
     priceIssues: structuredClone(record.quote.priceIssues),
@@ -1116,9 +1762,12 @@ function quoteListItem(record) {
   };
 }
 
-function quoteDetail(record) {
+function quoteDetail(record, principal = null) {
   return {
     ...quoteListItem(record),
+    reviewedVersion: principal
+      ? (record.reviewedVersionByUser?.[principal.userId] ?? null)
+      : null,
     customer: structuredClone(record.customer),
     job: structuredClone(record.job),
     lines: structuredClone(record.quote.lines),

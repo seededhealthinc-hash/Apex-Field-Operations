@@ -104,10 +104,14 @@ test('D6: P0 cannot be switched off under any prod variant, omitted env, or unkn
     );
     // Defaults still resolve fine with no environment stated.
     assert.equal(resolveFeatureFlags().routing_eta, true);
-    // Explicit non-production still allows switching P0 off locally.
-    assert.equal(
-      resolveFeatureFlags({ serverOverrides: { routing_eta: false }, environment: 'development' }).routing_eta,
-      false,
+    // Round 2: explicit non-production cannot switch P0 off either.
+    assert.throws(
+      () =>
+        resolveFeatureFlags({
+          serverOverrides: { routing_eta: false },
+          environment: 'development',
+        }),
+      (e) => e.code === 'P0_FEATURE_DISABLED_IN_PRODUCTION',
     );
   });
   withNodeEnv('production', () => {
@@ -161,10 +165,11 @@ test('D6: featureFlagsFromEnv is fail-closed on NODE_ENV variants/omitted/unknow
       () => featureFlagsFromEnv({ NODE_ENV: 'banana', APEX_FEATURE_ROUTING_ETA: 'false' }),
       (e) => e.code === 'INVALID_ENVIRONMENT',
     );
-    // Explicit development NODE_ENV permits local switch-off.
-    assert.equal(
-      featureFlagsFromEnv({ NODE_ENV: 'development', APEX_FEATURE_ROUTING_ETA: 'false' }).routing_eta,
-      false,
+    // Round 2: explicit development NODE_ENV cannot switch P0 off.
+    assert.throws(
+      () =>
+        featureFlagsFromEnv({ NODE_ENV: 'development', APEX_FEATURE_ROUTING_ETA: 'false' }),
+      (e) => e.code === 'P0_FEATURE_DISABLED_IN_PRODUCTION',
     );
     // Explicit environment option cannot override a production NODE_ENV.
     assert.throws(

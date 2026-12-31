@@ -18,12 +18,23 @@ export class RateLimiter {
   #maxEntries;
   #now;
 
-  constructor({
-    maxAttempts = 5,
-    windowMs = 15 * 60 * 1000,
-    maxEntries = 10000,
-    now = () => Date.now(),
-  } = {}) {
+  constructor(options = {}) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('RateLimiter options must be an object.');
+    }
+    for (const key of Object.keys(options)) {
+      if (!['maxAttempts', 'windowMs', 'maxEntries', 'now'].includes(key)) {
+        throw new TypeError(
+          `Unknown RateLimiter option "${key}"; refusing to ignore configuration.`,
+        );
+      }
+    }
+    const {
+      maxAttempts = 5,
+      windowMs = 15 * 60 * 1000,
+      maxEntries = 10000,
+      now = () => Date.now(),
+    } = options;
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 1000) {
       throw new TypeError('maxAttempts must be an integer between 1 and 1000.');
     }

@@ -36,6 +36,20 @@ const PARAM_BOUNDS = Object.freeze({
 });
 
 export function validateScryptParams(params = {}) {
+  if (params === null || typeof params !== 'object' || Array.isArray(params)) {
+    throw new ApexError('INVALID_SCRYPT_PARAMS', 'scrypt parameters must be an object.', {
+      status: 500,
+    });
+  }
+  for (const key of Object.keys(params)) {
+    if (!Object.hasOwn(PARAM_BOUNDS, key)) {
+      throw new ApexError(
+        'INVALID_SCRYPT_PARAMS',
+        `Unknown scrypt parameter "${key}"; refusing to ignore configuration.`,
+        { status: 500 },
+      );
+    }
+  }
   const merged = { ...DEFAULT_SCRYPT_PARAMS, ...params };
   for (const [name, [min, max]] of Object.entries(PARAM_BOUNDS)) {
     const value = merged[name];

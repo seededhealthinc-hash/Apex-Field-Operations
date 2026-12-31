@@ -92,17 +92,39 @@ function decisionStateIssues(state) {
   return issues;
 }
 
-export function createDecisionState({ quoteId } = {}) {
+export function createDecisionState({ quoteId, reviewedQuoteVersion = null } = {}) {
   if (!quoteId || typeof quoteId !== 'string') {
     throw new TypeError('createDecisionState requires a string quoteId.');
+  }
+  if (
+    reviewedQuoteVersion !== null &&
+    (!Number.isSafeInteger(reviewedQuoteVersion) || reviewedQuoteVersion < 1)
+  ) {
+    throw new TypeError('reviewedQuoteVersion must be a positive integer or null.');
   }
   return frozenClone({
     quoteId,
     status: QuoteStatus.PENDING_REVIEW,
+    // APEX-016 round 2: the quote version the reviewer last saw. An
+    // approval is bound to it; a revision that bumps quote.version
+    // makes this stale until a fresh review records the new version.
+    reviewedQuoteVersion,
     processedDecisionIds: [],
     customerSends: [],
     history: [],
   });
+}
+
+/** Record a fresh review of the current quote version (pure). */
+export function recordQuoteReview(state, quoteVersion) {
+  const stateIssues = decisionStateIssues(state);
+  if (stateIssues.length > 0) {
+    throw new TypeError(stateIssues.map((issue) => issue.message).join(' '));
+  }
+  if (!Number.isSafeInteger(quoteVersion) || quoteVersion < 1) {
+    throw new TypeError('recordQuoteReview requires a positive integer quoteVersion.');
+  }
+  return frozenClone({ ...state, reviewedQuoteVersion: quoteVersion });
 }
 
 function result(state, fields) {
@@ -134,8 +156,18 @@ function result(state, fields) {
  * The input state is never mutated.
  */
 export function applyDecision(state, decision = {}) {
-  const { decisionId, type, quote = null, note = null, at = null } =
-    decision !== null && typeof decision === 'object' ? decision : {};
+  const {
+    decisionId,
+    type,
+    quote = null,
+    note = null,
+    at = null,
+    reviewedVersion = undefined,
+    expectedVersion = undefined,
+    quoteVersion = undefined,
+  } = decision !== null && typeof decision === 'object' ? decision : {};
+  // The version the approver reviewed, however the caller names it.
+  const carriedReviewedVersion = reviewedVersion ?? expectedVersion ?? quoteVersion;
 
   if (!decisionId || typeof decisionId !== 'string') {
     return result(state, {
@@ -244,6 +276,54 @@ export function applyDecision(state, decision = {}) {
         reason: 'Approving needs the quote so its price can be checked first.',
       });
     }
+    // APEX-016 round 2: approval binds to the reviewed version. A
+    // carried reviewedVersion that is not the quote's current version,
+    // or a recorded review of an older version with no fresh carried
+    // version, is stale: blocked, stays Pending Review, no send, and
+    // the decisionId is not consumed, so a deliberate fresh review of
+    // the new version can approve (even reusing this key).
+    const currentVersion =
+      Number.isSafeInteger(quote.version) && quote.version >= 1 ? quote.version : null;
+    if (
+      carriedReviewedVersion !== undefined &&
+      (!Number.isSafeInteger(carriedReviewedVersion) || carriedReviewedVersion < 1)
+    ) {
+      return result(state, {
+        blocked: true,
+        code: 'STALE_QUOTE_VERSION',
+        reason:
+          'The reviewed quote version is not a valid version number. ' +
+          'Review the current quote and approve that version; nothing was sent.',
+      });
+    }
+    const recordedReview =
+      Number.isSafeInteger(state.reviewedQuoteVersion) && state.reviewedQuoteVersion >= 1
+        ? state.reviewedQuoteVersion
+        : null;
+    const staleCarried =
+      carriedReviewedVersion !== undefined &&
+      currentVersion !== null &&
+      carriedReviewedVersion !== currentVersion;
+    const staleRecorded =
+      recordedReview !== null &&
+      currentVersion !== null &&
+      recordedReview !== currentVersion &&
+      carriedReviewedVersion !== currentVersion;
+    if (staleCarried || staleRecorded) {
+      const reviewed = staleCarried ? carriedReviewedVersion : recordedReview;
+      const message =
+        `This quote changed after it was reviewed (reviewed version ${reviewed}, ` +
+        `current version ${currentVersion}). Review the current amount and ` +
+        'approve that version; nothing was sent.';
+      return result(state, {
+        blocked: true,
+        code: 'STALE_QUOTE_VERSION',
+        issues: frozenClone([
+          { code: 'STALE_QUOTE_VERSION', lineIndex: null, message },
+        ]),
+        reason: message,
+      });
+    }
     const issues = approvalIssues(quote);
     if (issues.length > 0) {
       return result(state, {
@@ -273,6 +353,8 @@ export function applyDecision(state, decision = {}) {
           type: 'customer-send',
           template: 'quote-approved',
           quoteId: state.quoteId,
+          quoteVersion:
+            quote && Number.isSafeInteger(quote.version) ? quote.version : null,
           decisionId,
           at,
         })
@@ -291,6 +373,8 @@ export function applyDecision(state, decision = {}) {
         fromStatus: state.status,
         toStatus: targetStatus,
         note: type === DecisionType.CHANGE ? String(note).trim() : note,
+        quoteVersion:
+          quote && Number.isSafeInteger(quote.version) ? quote.version : null,
         at,
       }),
     ],

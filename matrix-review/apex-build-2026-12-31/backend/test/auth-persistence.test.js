@@ -327,6 +327,9 @@ test('APEX-016 persisted decisions: approve once, duplicates safe, change/reject
   });
   assert.equal(revised.quote.status, 'Pending Review');
   assert.equal(revised.quote.totalPence, 7500);
+  // Round 2: revision stales the earlier review; a fresh review of the
+  // new version is required before approval.
+  await service.getQuote(principal, changeQuote.id);
   const approvedAfterChange = await service.decideQuote(principal, changeQuote.id, {
     decisionId: 'dec_change_2',
     type: 'approve',
@@ -362,6 +365,7 @@ test('blocked approval (incomplete price) persists nothing and does not consume 
   await service.reviseQuoteLines(principal, quote.id, {
     lines: [{ description: 'Materials', quantity: 1, ratePence: 3000 }],
   });
+  await service.getQuote(principal, quote.id); // fresh review of revised version
   const retried = await service.decideQuote(principal, quote.id, {
     decisionId: 'dec_retry_01',
     type: 'approve',
@@ -456,7 +460,7 @@ test('suspended account: sessions revoked, login and auth refused', async () => 
 test('encrypted file store: round-trip, no plaintext, 0600, atomic, restart-safe decisions', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apex-store-'));
   const filePath = path.join(dir, 'state.enc');
-  const key = Buffer.alloc(32, 7).toString('base64');
+  const key = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 37 + 11) % 256)).toString('base64');
   try {
     const store = await EncryptedFileStore.open({ filePath, encryptionKey: key });
     const service = new ApexService({ store, scryptParams: FAST_SCRYPT });
@@ -487,7 +491,7 @@ test('encrypted file store: round-trip, no plaintext, 0600, atomic, restart-safe
     // Wrong key and corruption fail closed and never overwrite the file.
     const before = await readFile(filePath, 'utf8');
     await assert.rejects(
-      () => EncryptedFileStore.open({ filePath, encryptionKey: Buffer.alloc(32, 9).toString('base64') }),
+      () => EncryptedFileStore.open({ filePath, encryptionKey: Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 53 + 7) % 256)).toString('base64') }),
       /could not be decrypted/,
     );
     assert.equal(await readFile(filePath, 'utf8'), before);
@@ -516,7 +520,7 @@ test('store factory fails closed: production needs encrypted file + key', async 
     const encrypted = await createSecureStore({
       environment: 'production',
       filePath: path.join(dir, 'prod.enc'),
-      encryptionKey: Buffer.alloc(32, 3).toString('hex'),
+      encryptionKey: Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 29 + 3) % 256)).toString('hex'),
     });
     assert.ok(encrypted instanceof EncryptedFileStore);
   } finally {
@@ -525,7 +529,7 @@ test('store factory fails closed: production needs encrypted file + key', async 
 });
 
 test('encryption helpers: tampering is detected, keys are strictly 32 bytes', () => {
-  const key = parseEncryptionKey(Buffer.alloc(32, 1).toString('base64'));
+  const key = parseEncryptionKey(Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 41 + 1) % 256)).toString('base64'));
   const envelope = encryptState(emptyState(), key);
   assert.equal(decryptState(envelope, key).schemaVersion, 1);
   const tampered = JSON.parse(envelope);

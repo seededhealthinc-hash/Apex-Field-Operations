@@ -108,16 +108,54 @@ function clearedCookie({ secure }) {
   return parts.join('; ');
 }
 
-export function createApexHttpHandler({
-  service,
-  environment,
-  allowPublicRegistration = false,
-  allowedOrigins = [],
-  maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
-  cookieSecure = undefined,
-} = {}) {
+const HANDLER_OPTIONS = [
+  'service',
+  'environment',
+  'allowPublicRegistration',
+  'allowedOrigins',
+  'maxBodyBytes',
+  'cookieSecure',
+];
+
+function unsafeConfig(message) {
+  return new ApexError('UNSAFE_CONFIGURATION', message, { status: 500 });
+}
+
+export function createApexHttpHandler(options = {}) {
+  // Round 2 (APEX-014): unsafe/unknown auth configuration fails closed
+  // at construction. An override this handler does not recognise
+  // (disableCsrf, sessionSecret, …) is refused, never silently ignored.
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw unsafeConfig('HTTP handler options must be an object.');
+  }
+  for (const key of Object.keys(options)) {
+    if (!HANDLER_OPTIONS.includes(key)) {
+      throw unsafeConfig(
+        `Unknown HTTP handler option "${key}"; refusing to ignore configuration.`,
+      );
+    }
+  }
+  const {
+    service,
+    environment,
+    allowPublicRegistration = false,
+    allowedOrigins = [],
+    maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
+    cookieSecure = undefined,
+  } = options;
   if (!service) throw new TypeError('createApexHttpHandler requires an ApexService.');
+  if (typeof allowPublicRegistration !== 'boolean') {
+    throw unsafeConfig('allowPublicRegistration must be true or false.');
+  }
+  if (cookieSecure !== undefined && typeof cookieSecure !== 'boolean') {
+    throw unsafeConfig('cookieSecure must be true or false.');
+  }
   const effectiveEnvironment = resolveEffectiveEnvironment({ environment });
+  if (effectiveEnvironment === Environment.PRODUCTION && cookieSecure === false) {
+    throw unsafeConfig(
+      'Session cookies must be Secure in production; cookieSecure: false is refused.',
+    );
+  }
   const secureCookies = cookieSecure ?? effectiveEnvironment === Environment.PRODUCTION;
   if (allowPublicRegistration && effectiveEnvironment === Environment.PRODUCTION) {
     throw new ApexError(
@@ -126,11 +164,40 @@ export function createApexHttpHandler({
       { status: 500 },
     );
   }
-  if (
-    !Array.isArray(allowedOrigins) ||
-    allowedOrigins.some((origin) => typeof origin !== 'string' || origin === '*')
-  ) {
+  if (!Array.isArray(allowedOrigins)) {
     throw new TypeError('allowedOrigins must be a list of exact origins (never "*").');
+  }
+  for (const origin of allowedOrigins) {
+    // Exact origins only: https (http loopback in development/test
+    // only), no wildcard, credentials, path, query or fragment.
+    let url = null;
+    try {
+      url = typeof origin === 'string' ? new URL(origin) : null;
+    } catch {
+      url = null;
+    }
+    const loopback = url && ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+    if (
+      !url ||
+      origin.includes('*') ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash ||
+      url.origin !== origin ||
+      (url.protocol !== 'https:' &&
+        !(
+          url.protocol === 'http:' &&
+          loopback &&
+          effectiveEnvironment !== Environment.PRODUCTION
+        ))
+    ) {
+      throw unsafeConfig(
+        `allowedOrigins entry "${String(origin)}" is not an exact secure origin; ` +
+          'use https origins (http loopback only outside production), never "*".',
+      );
+    }
   }
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1024 || maxBodyBytes > 1024 * 1024) {
     throw new TypeError('maxBodyBytes must be between 1KB and 1MB.');
@@ -452,6 +519,36 @@ export function createApexHttpHandler({
       },
     },
     {
+      method: 'PUT',
+      pattern: /^\/quotes\/([^/]+)\/appointment$/,
+      handler: async (request, match) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(
+          200,
+          await service.reviseQuoteAppointment(
+            principal,
+            decodeURIComponent(match[1]),
+            parseBody(request),
+          ),
+        );
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/quotes\/([^/]+)\/appointment-effects$/,
+      handler: async (request, match) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(
+          200,
+          await service.enqueueAppointmentEffects(
+            principal,
+            decodeURIComponent(match[1]),
+            parseBody(request),
+          ),
+        );
+      },
+    },
+    {
       method: 'POST',
       pattern: /^\/quotes\/([^/]+)\/decision$/,
       handler: async (request, match) => {
@@ -569,7 +666,18 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
  * an explicit allowNonLoopback opt-in so this slice can never quietly
  * become a production server.
  */
-export function createApexHttpServer(handlerOptions, { host = '127.0.0.1', allowNonLoopback = false } = {}) {
+export function createApexHttpServer(handlerOptions, serverOptions = {}) {
+  for (const key of Object.keys(serverOptions ?? {})) {
+    if (!['host', 'allowNonLoopback'].includes(key)) {
+      throw unsafeConfig(
+        `Unknown HTTP server option "${key}"; refusing to ignore configuration.`,
+      );
+    }
+  }
+  const { host = '127.0.0.1', allowNonLoopback = false } = serverOptions ?? {};
+  if (typeof allowNonLoopback !== 'boolean') {
+    throw unsafeConfig('allowNonLoopback must be true or false.');
+  }
   if (!LOOPBACK_HOSTS.has(host) && !allowNonLoopback) {
     throw new ApexError(
       'NON_LOOPBACK_BIND_REFUSED',

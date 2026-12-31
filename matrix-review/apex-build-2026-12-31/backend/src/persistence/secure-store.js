@@ -100,6 +100,22 @@ export function validateState(state) {
   return state;
 }
 
+/**
+ * Reject degenerate keys (all-zero, one repeated byte, a passphrase
+ * padded to length): a real random 32-byte key has many distinct bytes.
+ * Round 2 (APEX-014): weak secrets fail closed at startup.
+ */
+function assertStrongKey(key) {
+  if (new Set(key).size < 12) {
+    throw new ApexError(
+      'WEAK_ENCRYPTION_KEY',
+      'APEX_DATA_ENCRYPTION_KEY is too weak: generate 32 random bytes (base64 or hex), not a repeated or padded value.',
+      { status: 500 },
+    );
+  }
+  return key;
+}
+
 /** Parse a 32-byte key given as base64, base64url or hex. Never logged. */
 export function parseEncryptionKey(raw) {
   if (Buffer.isBuffer(raw)) {
@@ -108,7 +124,7 @@ export function parseEncryptionKey(raw) {
         status: 500,
       });
     }
-    return Buffer.from(raw);
+    return assertStrongKey(Buffer.from(raw));
   }
   if (typeof raw !== 'string' || raw.trim() === '') {
     throw new ApexError(
@@ -128,7 +144,7 @@ export function parseEncryptionKey(raw) {
       { status: 500 },
     );
   }
-  return key;
+  return assertStrongKey(key);
 }
 
 export function encryptState(state, key) {
@@ -251,12 +267,26 @@ class BaseStore {
 }
 
 export class MemoryStore extends BaseStore {
-  constructor(initialState = emptyState()) {
+  // Explicit marker the service checks in production (round 2).
+  persistentEncrypted = false;
+
+  constructor(initialState = emptyState(), { environment } = {}) {
+    if (
+      environment !== undefined &&
+      resolveEffectiveEnvironment({ environment }) === Environment.PRODUCTION
+    ) {
+      throw new ApexError(
+        'SECURE_STORE_REQUIRED_IN_PRODUCTION',
+        'In-memory state is refused in production; use encrypted file persistence.',
+        { status: 500 },
+      );
+    }
     super(initialState);
   }
 }
 
 export class EncryptedFileStore extends BaseStore {
+  persistentEncrypted = true;
   #filePath;
   #key;
 
@@ -270,7 +300,17 @@ export class EncryptedFileStore extends BaseStore {
     return this.#filePath;
   }
 
-  static async open({ filePath, encryptionKey } = {}) {
+  static async open(options = {}) {
+    for (const key of Object.keys(options ?? {})) {
+      if (!['filePath', 'encryptionKey'].includes(key)) {
+        throw new ApexError(
+          'UNSAFE_CONFIGURATION',
+          `Unknown EncryptedFileStore option "${key}"; refusing to ignore configuration.`,
+          { status: 500 },
+        );
+      }
+    }
+    const { filePath, encryptionKey } = options ?? {};
     if (typeof filePath !== 'string' || filePath.trim() === '') {
       throw new ApexError('STATE_PATH_REQUIRED', 'A state file path is required.', {
         status: 500,
@@ -341,11 +381,21 @@ export class EncryptedFileStore extends BaseStore {
  *  - development/test: memory allowed only when explicitly requested
  *    (no filePath); a filePath always requires a key.
  */
-export async function createSecureStore({
-  environment,
-  filePath = null,
-  encryptionKey = process.env.APEX_DATA_ENCRYPTION_KEY,
-} = {}) {
+export async function createSecureStore(options = {}) {
+  for (const key of Object.keys(options ?? {})) {
+    if (!['environment', 'filePath', 'encryptionKey'].includes(key)) {
+      throw new ApexError(
+        'UNSAFE_CONFIGURATION',
+        `Unknown secure-store option "${key}"; refusing to ignore configuration.`,
+        { status: 500 },
+      );
+    }
+  }
+  const {
+    environment,
+    filePath = null,
+    encryptionKey = process.env.APEX_DATA_ENCRYPTION_KEY,
+  } = options ?? {};
   const effective = resolveEffectiveEnvironment({ environment });
   if (effective === Environment.PRODUCTION) {
     if (!filePath) {
