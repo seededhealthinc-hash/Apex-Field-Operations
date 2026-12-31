@@ -40,3 +40,42 @@ class ExportChecks(unittest.TestCase):
                         dict(NSMicrophoneUsageDescription=''), dict(NSSpeechRecognitionUsageDescription='')]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 verify(self.package(**changes))
+
+
+class SigningChecks(unittest.TestCase):
+    def test_profile(self):
+        from datetime import datetime, timedelta
+        from signing import validate
+
+        now = datetime(2026, 1, 1)
+        app_id = 'PREFIX.com.apexfieldoperations.app'
+        signed = {'com.apple.developer.team-identifier': 'TEAM',
+                  'application-identifier': app_id, 'beta-reports-active': True,
+                  'get-task-allow': False, 'keychain-access-groups': [app_id]}
+        allowed = {**signed, 'keychain-access-groups': ['PREFIX.*']}
+        profile = dict(Name='Internal', TeamIdentifier=['TEAM'], Platform=['iOS'],
+                       CreationDate=now - timedelta(days=1), ExpirationDate=now + timedelta(days=1),
+                       ApplicationIdentifierPrefix=['PREFIX'], DeveloperCertificates=[b'fixture'],
+                       Entitlements=allowed)
+
+        def run(p, s):
+            validate(p, s, b'fixture', 'TEAM', 'Internal', now)
+
+        run(profile, signed)
+        for key, value in [('Name', 'Other'), ('TeamIdentifier', ['OTHER']),
+                           ('CreationDate', now + timedelta(days=1)), ('ExpirationDate', now),
+                           ('Platform', ['macOS']), ('ProvisionedDevices', ['device']),
+                           ('ProvisionsAllDevices', True), ('DeveloperCertificates', [b'other']),
+                           ('ApplicationIdentifierPrefix', ['OTHER'])]:
+            with self.subTest(profile=key), self.assertRaises(ValueError):
+                run({**profile, key: value}, signed)
+        for key, value in [('get-task-allow', True), ('beta-reports-active', False),
+                           ('application-identifier', 'PREFIX.other'),
+                           ('com.apple.developer.team-identifier', 'OTHER'),
+                           ('keychain-access-groups', ['PREFIX.other'])]:
+            with self.subTest(signed=key), self.assertRaises(ValueError):
+                run(profile, {**signed, key: value})
+            with self.subTest(allowed=key), self.assertRaises(ValueError):
+                run({**profile, 'Entitlements': {**allowed, key: value}}, signed)
+        with self.assertRaises(ValueError):
+            run(profile, {**signed, 'unexpected': True})

@@ -53,7 +53,7 @@ esac
 python3 verify.py "$out/$artifact"
 if [[ "$artifact" == *.ipa ]]; then
   ditto -x -k "$out/$artifact" "$out/inspect"
-  codesign --verify --deep --strict "$out/inspect/Payload/App.app"
+  python3 signing.py "$out/inspect/Payload/App.app"
 fi
 cd "$out"
 test -f "$artifact"
