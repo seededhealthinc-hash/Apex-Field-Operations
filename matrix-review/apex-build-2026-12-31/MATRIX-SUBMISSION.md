@@ -747,3 +747,63 @@ PR3 head, including the mixed overlap+travel fixture, reordered
 multi-operative schedules, both-sides exact boundaries, and
 before/after/stale provider-proof timestamps. No merge, production
 write, deployment or spend.
+
+## Round 8 — FAILED verdict at head 0bc7db5, comment 8266633866 (Builder remediation, local)
+
+**APEX-019/020/026 assignment enforces the gap between existing
+jobs.** The round-7 sweep assumed any non-overlapping existing
+bookings could share an operative. The Matrix fixture disproved
+it: existing 09:30–09:40 and 09:45–09:55 (5-minute gap; travel
+10 + buffer 15 = 25 required) already need both operatives, and
+neither can reach the 10:00–11:00 candidate, yet it confirmed
+with assignment/travel gates true (a failure reason was attached
+to a passing gate). `backend/src/domain/booking-gates.js` now
+solves assignment over existing bookings AND the candidate: a job
+occupies its operative until end + required gap, so two jobs can
+share an operative exactly when their expanded intervals
+[start, end + required gap) do not overlap. The gate takes the
+connected component of expanded intervals containing the
+candidate (an infeasible cluster elsewhere does not block it) and
+requires its maximum concurrency (`travelDetail.operativesRequired`)
+to fit the operative count; `assignmentComponentBookings` records
+the component with relations. Exact-boundary gaps share, on both
+sides and between existing jobs. Pure overlap saturation remains
+the slot-conflict guard's specific block. Gate and reasons now
+agree: an infeasible assignment always fails `travelFeasible`
+with a "No operative can cover…" reason naming the operative
+count required, and a feasible assignment carries no travel
+reason. No feasible assignment ⇒ hold, nothing sent, transitionId
+unconsumed. Still honest limitation: separation evidence is the
+recorded fresh route duration for this job; per-neighbour
+re-routing from the actual previous/next site is not implemented,
+and real Maps/ETA/attribution integration remains unverified.
+
+Files changed: `backend/src/domain/booking-gates.js`,
+`backend/test/matrix-pr3-round8-regressions.test.js` (new, +4
+tests), `backend/test/matrix-pr3-round7-regressions.test.js`
+(sequential fixture now asserts the corrected infeasible result;
+exact-boundary concurrency expectation updated), this file. No
+test weakened or deleted.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `node --test "test/*.test.js"` — 87/87 pass.
+- Backend: `node --test "test/*.test.js"` — 181/181 pass (was
+  177; +4 round-8). Round-8 tests replicate the exact Matrix
+  fixture at gate level in both interval orders and at service
+  confirm level (held, outbox unchanged, same transitionId
+  confirms after adding a third operative), the after-side mirror,
+  exact boundaries between existing jobs and through to the
+  candidate, a genuinely feasible sequential case, and an
+  unrelated infeasible cluster not blocking the candidate.
+
+Honest limitations / still unverified: CI unverified; cross-process
+dispatch/persistence, authoritative app/server wiring, real
+Maps/ETA/attribution, integrations, redesigned web/app bundle and
+device/accessibility parity unverified; APEX-045/047 remain BLOCKED
+for release; launch NOT READY, no release clearance claimed.
+
+Requested Matrix action: retest the remaining round-8 booking
+fixture on the new PR3 head, including order permutations, exact
+boundaries and a genuinely feasible sequential case. No merge,
+production write, deployment or spend.

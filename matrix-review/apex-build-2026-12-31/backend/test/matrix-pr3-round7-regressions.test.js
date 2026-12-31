@@ -145,7 +145,7 @@ test('R7-019/020/026: mixed overlap + too-close-before leaves no operative (Matr
   assert.equal(three.gates.travelFeasible, true);
 });
 
-test('R7-019/020/026: after-side mixed blockers fail; sequential blockers can share an operative', () => {
+test('R7-019/020/026: after-side mixed blockers fail; sequential blockers share only with the required gap between them', () => {
   // Overlapping long job + too-close-after job: both operatives blocked.
   const afterMixed = gateCheck([slot('09:30', '11:30'), slot('11:05', '12:00')]);
   assert.equal(afterMixed.travelDetail.assignmentFeasible, false);
@@ -158,10 +158,15 @@ test('R7-019/020/026: after-side mixed blockers fail; sequential blockers can sh
   assert.equal(bothSides.gates.travelFeasible, true);
 
   // Two sequential short jobs both too close before, never overlapping
-  // each other: they can share one operative, leaving one free.
+  // each other but only 5 minutes apart (< 25 required): they cannot
+  // share an operative either, so with the candidate they need three
+  // operatives. (Round 8: this fixture previously asserted feasible;
+  // the Matrix round-8 verdict showed that was unsafe.)
   const sequential = gateCheck([slot('09:30', '09:40'), slot('09:45', '09:55')]);
-  assert.equal(sequential.travelDetail.maxConcurrentBlockers, 1);
-  assert.equal(sequential.gates.travelFeasible, true);
+  assert.equal(sequential.travelDetail.maxConcurrentBlockers, 2);
+  assert.equal(sequential.travelDetail.operativesRequired, 3);
+  assert.equal(sequential.travelDetail.assignmentFeasible, false);
+  assert.equal(sequential.gates.travelFeasible, false);
 
   // Reordered multi-operative schedule, three concurrent blockers, two
   // operatives: infeasible however they are listed.
@@ -173,7 +178,10 @@ test('R7-019/020/026: after-side mixed blockers fail; sequential blockers can sh
 test('R7-019/020/026: exact-boundary gaps do not block, even beside an overlapping job', () => {
   // Previous ends exactly 25 minutes before start; other operative busy.
   const beforeExact = gateCheck([slot('09:00', '09:35'), slot('09:30', '11:30')]);
-  assert.equal(beforeExact.travelDetail.maxConcurrentBlockers, 1);
+  // Existing expanded intervals overlap each other (2 concurrent),
+  // but the exact-boundary job frees its operative for the candidate.
+  assert.equal(beforeExact.travelDetail.maxConcurrentBlockers, 2);
+  assert.equal(beforeExact.travelDetail.operativesRequired, 2);
   assert.equal(beforeExact.gates.travelFeasible, true);
   // One minute inside the boundary blocks that operative too.
   const beforeInside = gateCheck([slot('09:00', '09:36'), slot('09:30', '11:30')]);

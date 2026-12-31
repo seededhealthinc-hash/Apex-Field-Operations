@@ -36,13 +36,27 @@
  * side separately is NOT a feasible assignment. With two operatives,
  * one job ending too close before the candidate plus another job
  * overlapping the candidate leaves nobody able to take it, yet each
- * side count alone is below the operative count. The gate therefore
- * expands the candidate by the required travel gap on BOTH sides and
- * requires the maximum number of existing bookings concurrently
- * blocking that expanded window to leave at least one operative
- * free for the whole slot and both travel legs. Exact-boundary gaps
+ * side count alone is below the operative count. Exact-boundary gaps
  * (== travel + buffer) do not block. No feasible assignment means
  * hold, with nothing sent.
+ *
+ * Round 8 (APEX-019/020/026): the round-7 sweep still assumed any
+ * two non-overlapping existing bookings could share an operative.
+ * They cannot when the gap between THEM is under travel + buffer:
+ * 09:30-09:40 and 09:45-09:55 (5-minute gap, 25 required) already
+ * need both operatives, and neither can reach a 10:00 candidate, so
+ * confirming it needs a third operative. Feasibility is therefore
+ * an assignment problem over existing bookings AND the candidate:
+ * two jobs can share an operative only when they are separated by
+ * at least the required gap, which is exactly saying the intervals
+ * [start, end + requiredGap) do not overlap. Such interval graphs
+ * need as many operatives as their maximum concurrency, so the gate
+ * takes the connected component of expanded intervals containing
+ * the candidate (unrelated bookings elsewhere cannot block it) and
+ * requires that maximum concurrency to fit the operative count.
+ * Gate and reasons agree: a side saturated with too-close
+ * neighbours is assignment-infeasible, never a passing gate with a
+ * failure reason attached.
  */
 
 export const TRAVEL_EVIDENCE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -280,39 +294,77 @@ export function evaluateDispatchGates({
         .sort((a, b) => a.startMs - b.startMs);
       const travelMinutes = Math.round(eta.durationSeconds / 60);
       const requiredMinutes = Math.ceil(requiredGapMs / 60_000);
-      // Round 7: feasible operative assignment. Expand the candidate
-      // by the required gap on both sides; every existing booking
-      // intersecting that expanded window blocks its operative from
-      // covering this slot (overlap, too-close before, or too-close
-      // after). Sequential blockers that never overlap each other
-      // can share an operative, so it is the maximum CONCURRENT
-      // blocker count inside the window that must leave one
-      // operative free — not the per-side totals. Half-open window:
-      // a neighbour exactly requiredGap away does not block.
-      const windowStartMs = startMs - requiredGapMs;
-      const windowEndMs = thisEndMs + requiredGapMs;
-      const blockers = withEnds
+      // Round 8: feasible operative assignment over existing
+      // bookings AND the candidate. A job occupies its operative
+      // until end + requiredGap: the next job on that operative
+      // (existing or candidate) may start no earlier. Two jobs can
+      // share an operative exactly when their expanded intervals
+      // [start, end + requiredGap) do not overlap — this enforces
+      // the required gap between existing jobs as well as against
+      // the candidate, on both sides. Exact-boundary gaps share.
+      const expandedOf = (interval) => ({
+        startMs: interval.startMs,
+        endMs: interval.endMs,
+        expandedEndMs: Math.max(interval.endMs, interval.startMs) + requiredGapMs,
+      });
+      const candidateExpanded = expandedOf({ startMs, endMs: thisEndMs });
+      const existingExpanded = withEnds.map(expandedOf);
+      // Direct blockers of the candidate (overlap or too close on
+      // either side), for evidence/reasons.
+      const blockers = existingExpanded
         .filter(
           (interval) =>
-            interval.startMs < windowEndMs && windowStartMs < interval.endMs,
+            interval.startMs < candidateExpanded.expandedEndMs &&
+            startMs < interval.expandedEndMs,
         )
         .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
-      const sweep = [];
-      for (const interval of blockers) {
-        sweep.push({ atMs: Math.max(interval.startMs, windowStartMs), delta: 1 });
-        sweep.push({ atMs: Math.min(interval.endMs, windowEndMs), delta: -1 });
-      }
-      // Ends before starts at the same instant (half-open intervals).
-      sweep.sort((a, b) => a.atMs - b.atMs || a.delta - b.delta);
-      let concurrentBlockers = 0;
-      let maxConcurrentBlockers = 0;
-      for (const event of sweep) {
-        concurrentBlockers += event.delta;
-        if (concurrentBlockers > maxConcurrentBlockers) {
-          maxConcurrentBlockers = concurrentBlockers;
+      // Connected component of expanded intervals containing the
+      // candidate: merge overlapping expanded intervals; only the
+      // segment holding the candidate can affect its assignment, so
+      // an infeasible cluster elsewhere never blocks this job.
+      const merged = [];
+      for (const interval of [...existingExpanded, candidateExpanded].sort(
+        (a, b) => a.startMs - b.startMs || a.expandedEndMs - b.expandedEndMs,
+      )) {
+        const last = merged[merged.length - 1];
+        if (last && interval.startMs < last.endMs) {
+          last.endMs = Math.max(last.endMs, interval.expandedEndMs);
+          last.members.push(interval);
+        } else {
+          merged.push({
+            startMs: interval.startMs,
+            endMs: interval.expandedEndMs,
+            members: [interval],
+          });
         }
       }
-      const assignmentFeasible = maxConcurrentBlockers < operatives;
+      const component =
+        merged.find((segment) => segment.members.includes(candidateExpanded)) ??
+        { members: [candidateExpanded] };
+      const componentExisting = component.members
+        .filter((interval) => interval !== candidateExpanded)
+        .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+      // Interval graphs are colourable with as many operatives as
+      // their maximum concurrency, and no fewer.
+      const maxConcurrency = (intervals) => {
+        const sweep = [];
+        for (const interval of intervals) {
+          sweep.push({ atMs: interval.startMs, delta: 1 });
+          sweep.push({ atMs: interval.expandedEndMs, delta: -1 });
+        }
+        // Ends before starts at the same instant (half-open).
+        sweep.sort((a, b) => a.atMs - b.atMs || a.delta - b.delta);
+        let concurrent = 0;
+        let max = 0;
+        for (const event of sweep) {
+          concurrent += event.delta;
+          if (concurrent > max) max = concurrent;
+        }
+        return max;
+      };
+      const operativesRequired = maxConcurrency(component.members);
+      const maxConcurrentBlockers = maxConcurrency(componentExisting);
+      const assignmentFeasible = operativesRequired <= operatives;
       // Pure overlap saturation is the capacity/slot-conflict guard's
       // specific block (HOLD_SLOT_CONFLICT), not a travel failure:
       // the travel gate fails on assignment only when travel
@@ -356,6 +408,25 @@ export function evaluateDispatchGates({
         })),
         maxConcurrentBlockers,
         maxConcurrentOverlapping,
+        // Round 8 evidence: every existing booking in the
+        // candidate's expanded-interval component (direct blockers
+        // plus bookings chained to them by too-small gaps), and
+        // the operative count a feasible assignment would need.
+        assignmentComponentBookings: componentExisting.map((interval) => ({
+          startsAt: new Date(interval.startMs).toISOString(),
+          endsAt: new Date(interval.endMs).toISOString(),
+          relation:
+            interval.endMs <= startMs
+              ? startMs - interval.endMs < requiredGapMs
+                ? 'too-close-before'
+                : 'chained-before'
+              : interval.startMs >= thisEndMs
+                ? interval.startMs - thisEndMs < requiredGapMs
+                  ? 'too-close-after'
+                  : 'chained-after'
+                : 'overlapping',
+        })),
+        operativesRequired,
         assignmentFeasible,
         travelAssignmentFeasible,
       };
@@ -390,25 +461,23 @@ export function evaluateDispatchGates({
             'operative in Settings; nothing was sent.',
         );
       }
-      if (
-        !travelAssignmentFeasible &&
-        tooCloseBefore.length < operatives &&
-        tooCloseAfter.length < operatives
-      ) {
-        // Mixed overlap + travel blockers: each side alone looks
-        // fine, but combined no operative can cover the whole slot
-        // and both travel legs.
-        const list = travelDetail.blockingBookings
+      if (!travelAssignmentFeasible) {
+        // No feasible assignment of existing bookings + candidate to
+        // the operative count, enforcing the required gap between
+        // existing jobs too. This reason always accompanies the
+        // failed travel gate, so gate and reasons never disagree.
+        const list = travelDetail.assignmentComponentBookings
           .map((b) => `${b.startsAt}..${b.endsAt} (${b.relation})`)
           .join(', ');
         reasons.push(
           `No operative can cover this job with the required travel gap ` +
             `(${requiredMinutes} minutes: travel ${travelMinutes} min plus ` +
-            `buffer ${bufferMinutes} min) on both sides: with ${operatives} ` +
-            `operative(s), the booked jobs ${list} together leave nobody ` +
-            'free for the whole slot and both travel legs. Move this job, ' +
-            'move or cancel a blocking job, or add an operative in ' +
-            'Settings; nothing was sent.',
+            `buffer ${bufferMinutes} min) on both sides: the booked jobs ` +
+            `${list} and this job together need ${operativesRequired} ` +
+            `operative(s) once the gap between booked jobs is enforced, ` +
+            `but only ${operatives} operative(s) are configured. Move ` +
+            'this job, move or cancel a blocking job, or add an ' +
+            'operative in Settings; nothing was sent.',
         );
       }
     }
