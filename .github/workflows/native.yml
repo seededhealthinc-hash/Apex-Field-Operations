@@ -42,7 +42,7 @@ jobs:
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - run: bash -n candidate.sh
       - run: npm audit --audit-level=low
-      - run: python3 -B -m unittest -v test_verify
+      - run: python3 -B -m unittest -v test_verify test_retention
       - if: matrix.platform == 'ios'
         run: xcodebuild -version
       - run: bash candidate.sh ${{ matrix.platform }}

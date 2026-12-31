@@ -3,9 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-base=${APEX_PRIVATE_DIR:-${TMPDIR:-/tmp}}
-[[ "$base" == /* && -d "$base" ]] || exit 1
-out=$(mktemp -d "$base/apex.XXXXXXXX")
+out=$(python3 retention.py)
 echo "Private build directory: $out"
 git rev-parse HEAD > "$out/REVISION"
 npm ci --ignore-scripts --no-audit
