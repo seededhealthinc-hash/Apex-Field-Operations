@@ -9,3 +9,5 @@ Use a clean checkout, Node 24 and npm. Run from native. The generated app direct
 * For offline navigation checks run bash prepare.sh android then CHROMIUM=/path/to/chrome python smoke.py with Python Playwright installed.
 
 Resume from the PR head and latest Actions results. Match independent Matrix findings to the exact SHA and rerun after changes. Physical device testing must cover microphone allow/deny and typing fallback, screen readers, keyboard and safe areas, backgrounding and offline recovery. Default native launch artwork and final redesign need review. No store clearance is implied.
+
+Use node cap.cjs or the npm scripts for Capacitor commands. The wrapper supplies the default import expected by CLI 6 with tar 8. Direct npx cap sync bypasses this compatibility step. Android verification downloads Google's pinned bundletool 1.18.3 and checks its SHA-256 before reading the final manifest. Both unsigned paths compare every staged web file plus the empty Cordova stubs. Review this allowlist when adding plugins.

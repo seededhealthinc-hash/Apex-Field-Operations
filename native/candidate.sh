@@ -13,6 +13,10 @@ case "$1" in
     (cd android && ./gradlew --no-daemon testDebugUnitTest bundleRelease)
     artifact=app-release.aab
     cp android/app/build/outputs/bundle/release/app-release.aab "$out/"
+    tool="$out/bundletool.jar"
+    curl -fsSL --retry 2 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$tool"
+    echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $tool" | shasum -a 256 -c -
+    java -jar "$tool" dump manifest --bundle="$out/$artifact" > "$out/manifest.xml"
     ;;
   ios)
     args=(CODE_SIGNING_ALLOWED=NO)
@@ -48,17 +52,12 @@ case "$1" in
     ditto -c -k --keepParent "$out/App.xcarchive" "$out/App.zip"
     ;;
 esac
-source_html="$PWD/../app/index.html"
+python3 verify.py "$out/$artifact"
 cd "$out"
 test -f "$artifact"
 test -s REVISION
 cat REVISION
 unzip -tq "$artifact"
-if [[ $1 == ios ]]; then
-  unzip -p "$artifact" App.xcarchive/Products/Applications/App.app/public/index.html | cmp "$source_html" -
-else
-  unzip -p "$artifact" base/assets/public/index.html | cmp "$source_html" -
-fi
 shasum -a 256 "$artifact" > SHA256
 cat SHA256
 shasum -a 256 -c SHA256
