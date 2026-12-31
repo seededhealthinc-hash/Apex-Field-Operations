@@ -290,6 +290,7 @@ test('APEX-016 persisted decisions: approve once, duplicates safe, change/reject
   const approved = await service.decideQuote(principal, quote.id, {
     decisionId: 'dec_tap_0001',
     type: 'approve',
+    reviewedVersion: quote.quoteVersion,
   });
   assert.equal(approved.applied, true);
   assert.equal(approved.quote.status, 'Approved');
@@ -333,6 +334,7 @@ test('APEX-016 persisted decisions: approve once, duplicates safe, change/reject
   const approvedAfterChange = await service.decideQuote(principal, changeQuote.id, {
     decisionId: 'dec_change_2',
     type: 'approve',
+    reviewedVersion: revised.quote.quoteVersion,
   });
   assert.equal(approvedAfterChange.applied, true);
 
@@ -357,7 +359,7 @@ test('blocked approval (incomplete price) persists nothing and does not consume 
   assert.equal(quote.totalPence, null, 'blank rate = no price, never £0');
   const revisionBefore = store.revision;
   await assert.rejects(
-    () => service.decideQuote(principal, quote.id, { decisionId: 'dec_retry_01', type: 'approve' }),
+    () => service.decideQuote(principal, quote.id, { decisionId: 'dec_retry_01', type: 'approve', reviewedVersion: quote.quoteVersion }),
     (error) => error.status === 409 && /Materials/.test(error.message),
   );
   assert.equal(store.revision, revisionBefore, 'blocked decision writes nothing');
@@ -369,6 +371,7 @@ test('blocked approval (incomplete price) persists nothing and does not consume 
   const retried = await service.decideQuote(principal, quote.id, {
     decisionId: 'dec_retry_01',
     type: 'approve',
+    reviewedVersion: 2, // revised lines bumped the review version
   });
   assert.equal(retried.applied, true, 'same decisionId works after the price is fixed');
 });
@@ -379,9 +382,9 @@ test('concurrent double-approve commits exactly one decision and one outbox entr
   const principal = await principalFor(service, owner);
   const { quote } = await service.createQuoteRecord(principal, quoteInput());
   const results = await Promise.all([
-    service.decideQuote(principal, quote.id, { decisionId: 'dec_race_001', type: 'approve' }),
-    service.decideQuote(principal, quote.id, { decisionId: 'dec_race_002', type: 'approve' }),
-    service.decideQuote(principal, quote.id, { decisionId: 'dec_race_001', type: 'approve' }),
+    service.decideQuote(principal, quote.id, { decisionId: 'dec_race_001', type: 'approve', reviewedVersion: quote.quoteVersion }),
+    service.decideQuote(principal, quote.id, { decisionId: 'dec_race_002', type: 'approve', reviewedVersion: quote.quoteVersion }),
+    service.decideQuote(principal, quote.id, { decisionId: 'dec_race_001', type: 'approve', reviewedVersion: quote.quoteVersion }),
   ]);
   assert.equal(results.filter((r) => r.applied).length, 1);
   assert.equal(results.filter((r) => r.duplicate).length, 2);
@@ -467,7 +470,7 @@ test('encrypted file store: round-trip, no plaintext, 0600, atomic, restart-safe
     const owner = await provision(service);
     const principal = await principalFor(service, owner);
     const { quote } = await service.createQuoteRecord(principal, quoteInput());
-    await service.decideQuote(principal, quote.id, { decisionId: 'dec_restart1', type: 'approve' });
+    await service.decideQuote(principal, quote.id, { decisionId: 'dec_restart1', type: 'approve', reviewedVersion: quote.quoteVersion });
 
     const onDisk = await readFile(filePath, 'utf8');
     for (const secret of [OWNER.password, owner.session.token, 'customer@example.co.uk', '07000000000']) {

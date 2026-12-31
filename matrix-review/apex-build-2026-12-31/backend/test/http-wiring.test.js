@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
   ApexService,
+  EncryptedFileStore,
   MemoryStore,
+  createApexApplication,
   createApexHttpHandler,
   createApexHttpServer,
 } from '../src/index.js';
@@ -128,9 +133,22 @@ test('cookie auth: HttpOnly cookie, CSRF required for mutations, origin checked'
 });
 
 test('production cookies are Secure; unauthenticated and bad tokens get 401', async () => {
-  const service = new ApexService({ store: new MemoryStore(), scryptParams: { N: 16384 } });
+  // Round 3: a production handler requires a production-safe service,
+  // so compose one properly (encrypted store, production scrypt).
+  const dir = await mkdtemp(path.join(tmpdir(), 'apex-prod-'));
+  const store = await EncryptedFileStore.open({
+    filePath: path.join(dir, 'state.enc'),
+    encryptionKey: Buffer.from(
+      Array.from({ length: 32 }, (_, i) => (i * 37 + 11) % 256),
+    ).toString('base64'),
+  });
+  const { service, handle } = createApexApplication({
+    store,
+    environment: 'production',
+    scryptParams: { N: 32768 },
+    allowedOrigins: ['https://app.example.co.uk'],
+  });
   await service.provisionAccount(OWNER);
-  const handle = createApexHttpHandler({ service, environment: 'production' });
   const login = await call(handle, 'POST', '/auth/login', {
     body: { email: OWNER.email, password: OWNER.password },
   });
@@ -144,6 +162,7 @@ test('production cookies are Secure; unauthenticated and bad tokens get 401', as
     assert.equal(response.status, 401);
     assert.equal(response.json.error.code, 'UNAUTHENTICATED');
   }
+  await rm(dir, { recursive: true, force: true });
 });
 
 test('full wiring flow: settings/rate-card/quotes/decision/outbox over HTTP', async () => {
@@ -184,12 +203,12 @@ test('full wiring flow: settings/rate-card/quotes/decision/outbox over HTTP', as
 
   const decision = await call(handle, 'POST', `/quotes/${quoteId}/decision`, {
     headers: auth,
-    body: { decisionId: 'dec_http_001', type: 'approve' },
+    body: { decisionId: 'dec_http_001', type: 'approve', reviewedVersion: created.json.quote.quoteVersion },
   });
   assert.equal(decision.json.applied, true);
   const replay = await call(handle, 'POST', `/quotes/${quoteId}/decision`, {
     headers: auth,
-    body: { decisionId: 'dec_http_001', type: 'approve' },
+    body: { decisionId: 'dec_http_001', type: 'approve', reviewedVersion: created.json.quote.quoteVersion },
   });
   assert.equal(replay.json.duplicate, true);
   const outbox = await call(handle, 'GET', '/outbox', { headers: auth });

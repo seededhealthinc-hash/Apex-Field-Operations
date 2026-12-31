@@ -216,3 +216,20 @@ Maps billing/spend. Until then, run on the fixture provider.
    `NO_API_KEY`) or re-inject the fixture provider. Note the P0 guard:
    `APEX_FEATURE_ROUTING_ETA=false` is rejected in production by design, so
    rollback is by key/provider, not by hiding the feature.
+
+## Dispatch + integrations (local slice, 31 Dec)
+
+`DispatchService` (`POST /dispatch` when injected, else honest 503):
+voice/manual intake (edited transcript submits, raw audio never
+stored/logged), APEX-029 hold branch (no Maps/Calendar on
+missing/invalid/past appointment), geocode+ETA via the injected ETA
+service, area/hours/capacity/travel gates failing closed to a
+provisional hold, persisted intake_key dedupe, Make quote-log
+enqueued to the outbox. Dispatch never sends or auto-confirms.
+`src/integrations/contracts.js`: Make/ServiceM8 (9046239 OFF)/Xero
+draft-only/Levy & Loom £495+£79 contracts — approved-only builders,
+no secrets in payloads, success page grants nothing.
+`src/integrations/outbox-worker.js`: injected transport required
+(nothing sends by default); delivered/failed/unconfirmed honest
+states, unconfirmed never auto-retried. See
+`../docs/DISPATCH-INTEGRATIONS-CONTRACTS.md`.

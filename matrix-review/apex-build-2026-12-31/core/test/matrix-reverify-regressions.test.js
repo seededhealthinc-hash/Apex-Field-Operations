@@ -25,7 +25,7 @@ const altSlot = { startsAt: '2027-01-06T13:00:00Z', endsAt: '2027-01-06T15:00:00
 test('R1: Auto-confirmed/Sent/unknown decision states cannot approve, change or reject', () => {
   const base = createDecisionState({ quoteId: 'Q-A' });
   const decisions = [
-    { decisionId: 'd1', type: 'approve', quote: completeQuote },
+    { decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version, reviewedVersion: completeQuote.version },
     { decisionId: 'd1', type: 'change', note: 'cheaper please' },
     { decisionId: 'd1', type: 'reject' },
   ];
@@ -78,12 +78,12 @@ test('R1: Pending Review and Change Requested still transition; terminal handlin
   });
   assert.equal(changed.applied, true);
   const approved = applyDecision(changed.state, {
-    decisionId: 'd2', type: 'approve', quote: completeQuote,
+    decisionId: 'd2', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
   });
   assert.equal(approved.applied, true);
   // Same outcome under a fresh key is still a duplicate, not a send.
   const repeat = applyDecision(approved.state, {
-    decisionId: 'd3', type: 'approve', quote: completeQuote,
+    decisionId: 'd3', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
   });
   assert.equal(repeat.duplicate, true);
   assert.deepEqual(repeat.effects, []);
@@ -112,7 +112,7 @@ test('R1: malformed decision state returns blocked instead of throwing TypeError
   ];
   for (const state of malformed) {
     const attempt = applyDecision(state, {
-      decisionId: 'd1', type: 'approve', quote: completeQuote,
+      decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
     });
     assert.equal(attempt.applied, false, JSON.stringify(state));
     assert.equal(attempt.blocked, true, JSON.stringify(state));

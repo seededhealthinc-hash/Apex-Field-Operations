@@ -138,7 +138,7 @@ test('PR3-2: change then approve sends exactly once (the approve)', () => {
   const approved = applyDecision(changed.state, {
     decisionId: 'd2',
     type: 'approve',
-    quote: completeQuote,
+    quote: completeQuote, reviewedVersion: completeQuote.version,
   });
   assert.equal(approved.applied, true);
   assert.equal(approved.effects.length, 1);

@@ -376,6 +376,7 @@ export class ApexService {
   #loginLimiter;
   #dummyHashPromise = null;
   #environment;
+  #configuration;
 
   constructor(options = {}) {
     // Round 2 (APEX-014): unsafe/unknown auth configuration fails
@@ -481,6 +482,15 @@ export class ApexService {
       );
     }
     this.#store = store;
+    // Round 3 (APEX-014): non-secret configuration summary so the HTTP
+    // composition can verify a production handler is not paired with a
+    // non-production service. No keys/tokens are exposed.
+    this.#configuration = Object.freeze({
+      environment: this.#environment,
+      storePersistentEncrypted: store.persistentEncrypted === true,
+      scryptN: effectiveScrypt.N,
+      loginRateLimit: Object.freeze({ maxAttempts, windowMs }),
+    });
     this.#now = now;
     this.#scryptParams = scryptParams;
     this.#loginLimiter = new RateLimiter({
@@ -493,6 +503,11 @@ export class ApexService {
 
   get environment() {
     return this.#environment;
+  }
+
+  /** Non-secret config summary for composition checks (APEX-014). */
+  get configuration() {
+    return this.#configuration;
   }
 
   #nowIso() {
@@ -1112,7 +1127,7 @@ export class ApexService {
         outcome: 'applied',
         at,
       });
-      return { quote: quoteDetail(record) };
+      return { quote: quoteDetail(record, principal) };
     });
   }
 
@@ -1232,9 +1247,19 @@ export class ApexService {
           409,
         );
       }
+      // Round 3 (APEX-016): appointment is customer-facing, so any
+      // change to it bumps the quote review version exactly like a
+      // line/price revision — a pre-edit reviewedVersion is stale and
+      // cannot approve. A byte-identical re-save changes nothing.
+      const appointmentChanged =
+        record.job.appointmentAt !== appointmentAt ||
+        (record.job.appointmentTimeZone ?? null) !== appointmentTimeZone;
       record.job = { ...record.job, appointmentAt, appointmentTimeZone };
       record.appointment = structuredClone(appointment);
       record.appointmentValid = appointment.valid;
+      if (appointmentChanged) {
+        record.quote = { ...record.quote, version: quoteVersionOf(record) + 1 };
+      }
       record.version += 1;
       record.updatedAt = at;
       audit(state, {
@@ -1337,19 +1362,17 @@ export class ApexService {
         422,
       );
     }
-    // APEX-016 round 2: the reviewed version the approver saw, carried
-    // explicitly or recorded server-side by their last fresh review.
-    const carriedReviewedVersion =
-      input.reviewedVersion ?? input.expectedVersion ?? input.quoteVersion ?? input.version;
+    // APEX-016 round 3: only the exact reviewedVersion carried from
+    // the visible review counts. Aliases and the server-recorded
+    // review (which another tab may have refreshed) never substitute:
+    // omitted/missing/wrong-type/stale approval is blocked by core.
+    const carriedReviewedVersion = input.reviewedVersion;
     const cleanNote = cleanString(note, { label: 'Change note', max: 1000 });
     const at = this.#nowIso();
     const outcome = await this.#store.transact((state) => {
       const record = this.#ownQuote(state, principal, quoteId);
       const currentVersion = quoteVersionOf(record);
-      const recordedReview =
-        record.reviewedVersionByUser?.[principal.userId] ??
-        (record.createdBy === principal.userId && currentVersion === 1 ? 1 : null);
-      const reviewedVersion = carriedReviewedVersion ?? recordedReview ?? undefined;
+      const reviewedVersion = carriedReviewedVersion;
       const alreadyProcessed =
         record.decisionState.processedDecisionIds.includes(decisionId);
       const duplicateOutcome = type === 'approve' && record.quote.status === 'Approved';
@@ -1377,23 +1400,6 @@ export class ApexService {
             quote: quoteDetail(record, principal),
           };
         }
-      }
-
-      // No review of any version and none carried: approval would be
-      // blind. Blocked (not consumed) until a fresh review happens.
-      if (type === 'approve' && !alreadyProcessed && !duplicateOutcome &&
-          reviewedVersion === undefined &&
-          ['Pending Review', 'Change Requested'].includes(record.quote.status)) {
-        const message =
-          `Review the current quote (version ${currentVersion}) before approving it; ` +
-          'nothing was sent.';
-        return {
-          blocked: true,
-          code: 'STALE_QUOTE_VERSION',
-          reason: message,
-          issues: [{ code: 'STALE_QUOTE_VERSION', lineIndex: null, message }],
-          quote: quoteDetail(record, principal),
-        };
       }
 
       const result = applyDecision(record.decisionState, {
@@ -1619,7 +1625,7 @@ export class ApexService {
             : null,
         };
       }
-      const result = transitionHold(record.hold, { action, alternativeSlot, at });
+      const result = transitionHold(record.hold, { action, alternativeSlot, at, now: this.#now() });
       if (result.blocked) {
         return {
           blocked: true,
@@ -1631,12 +1637,52 @@ export class ApexService {
       if (result.duplicate) {
         return { duplicate: true, reason: result.reason, hold: holdDetail(record) };
       }
-      // APEX-019/020 round 2: slot capacity is enforced atomically in
-      // the same transaction. Overlapping Confirmed holds for this
-      // account may not exceed capacity (settings maxConcurrentJobs /
-      // maxOperatives, default 1). The loser stays Held, its
-      // transitionId is not consumed, and nothing is enqueued.
+      // APEX-019/020 rounds 2-3: booking guards are enforced
+      // atomically in the same (serialised) transaction. The loser
+      // stays Held, its transitionId is not consumed, and nothing is
+      // enqueued. Past-slot confirmation is blocked in core via the
+      // injectable now above (HOLD_SLOT_IN_PAST).
       if (action === 'confirm') {
+        const bookedSlot = result.hold.slot;
+        const others = Object.values(state.holds).filter(
+          (other) => other.id !== record.id && other.accountId === principal.accountId,
+        );
+        // Round 3: one confirmed booking per quote. A second distinct
+        // slot for the same quote cannot also confirm; there is no
+        // client-supplied override flag (none exists in the product),
+        // so this always blocks until the confirmed booking is
+        // cancelled.
+        const alreadyBooked = others.find(
+          (other) =>
+            other.hold.quoteId === record.hold.quoteId &&
+            other.hold.status === 'Confirmed',
+        );
+        if (alreadyBooked) {
+          return {
+            blocked: true,
+            code: 'HOLD_QUOTE_ALREADY_BOOKED',
+            reason:
+              'This quote already has a confirmed booking, so another slot ' +
+              'cannot also be confirmed for it. Cancel the confirmed booking ' +
+              'first if it needs to move; nothing was sent.',
+            hold: holdDetail(record),
+          };
+        }
+        // Review gate: existing rules allow a hold to be created and
+        // confirmed before quote approval (Pending Review / Change
+        // Requested), so no approval gate is added here; a terminally
+        // Rejected quote is not eligible to confirm a booking.
+        const quoteRecord = state.quotes[record.hold.quoteId];
+        if (quoteRecord && quoteRecord.quote.status === 'Rejected') {
+          return {
+            blocked: true,
+            code: 'HOLD_QUOTE_NOT_ELIGIBLE',
+            reason:
+              'This quote was rejected, so its booking cannot be confirmed. ' +
+              'Start a new quote instead; nothing was sent.',
+            hold: holdDetail(record),
+          };
+        }
         const capacityValue =
           state.settingsByAccount[principal.accountId]?.value?.capacity;
         const capacity =
@@ -1647,11 +1693,8 @@ export class ApexService {
                 capacityValue.maxOperatives >= 1
               ? capacityValue.maxOperatives
               : 1;
-        const bookedSlot = result.hold.slot;
-        const overlappingConfirmed = Object.values(state.holds).filter(
+        const overlappingConfirmed = others.filter(
           (other) =>
-            other.id !== record.id &&
-            other.accountId === principal.accountId &&
             other.hold.status === 'Confirmed' &&
             slotsOverlap(other.hold.slot, bookedSlot),
         );
@@ -1664,6 +1707,30 @@ export class ApexService {
               'Offer an alternative slot instead; nothing was sent.',
             hold: holdDetail(record),
           };
+        }
+        // Daily limit: settings capacity.maxJobsPerDay exists, so it
+        // is enforced (no limit is invented when settings are absent).
+        // "Day" is the Europe/London calendar day of the slot start —
+        // Apex serves UK tradespeople and settings carry no timezone.
+        const maxJobsPerDay = capacityValue?.maxJobsPerDay;
+        if (Number.isInteger(maxJobsPerDay) && maxJobsPerDay >= 1) {
+          const bookedDay = londonDayKey(bookedSlot.startsAt);
+          const confirmedThatDay = others.filter(
+            (other) =>
+              other.hold.status === 'Confirmed' &&
+              londonDayKey(other.hold.slot.startsAt) === bookedDay,
+          );
+          if (confirmedThatDay.length >= maxJobsPerDay) {
+            return {
+              blocked: true,
+              code: 'HOLD_DAILY_LIMIT_REACHED',
+              reason:
+                `That day already has ${maxJobsPerDay} confirmed job(s), the ` +
+                'daily limit in settings. Offer a different day instead; ' +
+                'nothing was sent.',
+              hold: holdDetail(record),
+            };
+          }
         }
       }
       record.hold = structuredClone(result.hold);
@@ -1730,6 +1797,19 @@ function enqueueOutbox(state, { accountId, dedupeKey, kind, entityId, payload, a
   };
   state.outbox[entry.id] = entry;
   return entry.id;
+}
+
+const LONDON_DAY_FORMAT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function londonDayKey(isoInstant) {
+  const ms = parseStrictIsoInstant(isoInstant);
+  if (ms === null) return null;
+  return LONDON_DAY_FORMAT.format(new Date(ms));
 }
 
 function quoteVersionOf(record) {

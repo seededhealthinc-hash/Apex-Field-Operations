@@ -14,7 +14,7 @@ const incompleteQuote = createQuote({
 
 test('approve applies once and sends exactly one customer message', () => {
   const state = createDecisionState({ quoteId: 'q1' });
-  const first = applyDecision(state, { decisionId: 'd1', type: 'approve', quote: completeQuote });
+  const first = applyDecision(state, { decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version, reviewedVersion: completeQuote.version });
   assert.equal(first.applied, true);
   assert.equal(first.state.status, 'Approved');
   assert.equal(first.effects.length, 1);
@@ -27,9 +27,9 @@ test('approve applies once and sends exactly one customer message', () => {
 
 test('replaying the same decisionId is a duplicate: no second send', () => {
   let { state } = applyDecision(createDecisionState({ quoteId: 'q1' }), {
-    decisionId: 'd1', type: 'approve', quote: completeQuote,
+    decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
   });
-  const replay = applyDecision(state, { decisionId: 'd1', type: 'approve', quote: completeQuote });
+  const replay = applyDecision(state, { decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version, reviewedVersion: completeQuote.version });
   assert.equal(replay.applied, false);
   assert.equal(replay.duplicate, true);
   assert.deepEqual(replay.effects, []);
@@ -38,7 +38,7 @@ test('replaying the same decisionId is a duplicate: no second send', () => {
 
 test('same outcome under a fresh decisionId still sends nothing twice', () => {
   for (const decision of [
-    { type: 'approve', quote: completeQuote },
+    { type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version, reviewedVersion: completeQuote.version },
     { type: 'reject' },
     { type: 'change', note: 'Cheaper materials please' },
   ]) {
@@ -65,7 +65,7 @@ test('reject is terminal: later approve/change are blocked, no send', () => {
   });
   assert.equal(rejected.state.status, 'Rejected');
   for (const decision of [
-    { decisionId: 'd2', type: 'approve', quote: completeQuote },
+    { decisionId: 'd2', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version, reviewedVersion: completeQuote.version },
     { decisionId: 'd3', type: 'change', note: 'Actually...' },
   ]) {
     const attempt = applyDecision(rejected.state, decision);
@@ -78,7 +78,7 @@ test('reject is terminal: later approve/change are blocked, no send', () => {
 
 test('approve is terminal: later reject/change are blocked, no send', () => {
   const approved = applyDecision(createDecisionState({ quoteId: 'q1' }), {
-    decisionId: 'd1', type: 'approve', quote: completeQuote,
+    decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
   });
   for (const decision of [
     { decisionId: 'd2', type: 'reject' },
@@ -97,7 +97,7 @@ test('change is not terminal: approve after change works, only approve sends', (
   });
   assert.equal(changed.state.status, 'Change Requested');
   const approved = applyDecision(changed.state, {
-    decisionId: 'd2', type: 'approve', quote: completeQuote,
+    decisionId: 'd2', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
   });
   assert.equal(approved.applied, true);
   assert.equal(approved.state.status, 'Approved');
@@ -113,7 +113,7 @@ test('change is not terminal: approve after change works, only approve sends', (
 test('approving an incomplete price is blocked, sends nothing, key not consumed', () => {
   const state = createDecisionState({ quoteId: 'q1' });
   const blocked = applyDecision(state, {
-    decisionId: 'd1', type: 'approve', quote: incompleteQuote,
+    decisionId: 'd1', type: 'approve', quote: incompleteQuote, reviewedVersion: incompleteQuote.version,
   });
   assert.equal(blocked.blocked, true);
   assert.deepEqual(blocked.effects, []);
@@ -123,7 +123,7 @@ test('approving an incomplete price is blocked, sends nothing, key not consumed'
 
   // Same decisionId succeeds once the price is complete.
   const retry = applyDecision(blocked.state, {
-    decisionId: 'd1', type: 'approve', quote: completeQuote,
+    decisionId: 'd1', type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version,
   });
   assert.equal(retry.applied, true);
   assert.equal(retry.state.customerSends.length, 1);
@@ -132,7 +132,7 @@ test('approving an incomplete price is blocked, sends nothing, key not consumed'
 test('missing decisionId, unknown type, missing quote/note are blocked', () => {
   const state = createDecisionState({ quoteId: 'q1' });
   const attempts = [
-    { type: 'approve', quote: completeQuote },
+    { type: 'approve', quote: completeQuote, reviewedVersion: completeQuote.version, reviewedVersion: completeQuote.version },
     { decisionId: 'd1', type: 'maybe' },
     { decisionId: 'd1', type: 'approve' },
     { decisionId: 'd1', type: 'change' },

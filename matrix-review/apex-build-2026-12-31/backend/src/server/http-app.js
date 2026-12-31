@@ -21,10 +21,12 @@
 import { createServer } from 'node:http';
 import { ApexError } from '../auth/errors.js';
 import { RateLimiter } from '../auth/rate-limit.js';
+import { levyAndLoomPlan } from '../integrations/contracts.js';
 import {
   Environment,
   resolveEffectiveEnvironment,
 } from '../feature-flags.js';
+import { ApexService } from '../domain/apex-service.js';
 
 export const SESSION_COOKIE = 'apex_session';
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
@@ -115,6 +117,7 @@ const HANDLER_OPTIONS = [
   'allowedOrigins',
   'maxBodyBytes',
   'cookieSecure',
+  'dispatchService',
 ];
 
 function unsafeConfig(message) {
@@ -142,8 +145,12 @@ export function createApexHttpHandler(options = {}) {
     allowedOrigins = [],
     maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
     cookieSecure = undefined,
+    dispatchService = null,
   } = options;
   if (!service) throw new TypeError('createApexHttpHandler requires an ApexService.');
+  if (dispatchService !== null && typeof dispatchService.submitDispatch !== 'function') {
+    throw unsafeConfig('dispatchService must be a DispatchService.');
+  }
   if (typeof allowPublicRegistration !== 'boolean') {
     throw unsafeConfig('allowPublicRegistration must be true or false.');
   }
@@ -197,6 +204,47 @@ export function createApexHttpHandler(options = {}) {
         `allowedOrigins entry "${String(origin)}" is not an exact secure origin; ` +
           'use https origins (http loopback only outside production), never "*".',
       );
+    }
+  }
+  // Round 3 (APEX-014): fail closed across the composed app. A
+  // production handler paired with a development/test/unnamed service
+  // (in-memory store, weak scrypt, lax limiter) is refused at
+  // construction, however safe each half looks alone. Any named
+  // service environment that differs from the handler's effective
+  // environment is a mismatch in either direction.
+  const serviceConfig =
+    service !== null && typeof service === 'object' ? service.configuration : undefined;
+  const serviceEnvironment =
+    serviceConfig?.environment ??
+    (typeof service?.environment === 'string' ? service.environment : null);
+  if (serviceEnvironment !== null && serviceEnvironment !== effectiveEnvironment) {
+    throw unsafeConfig(
+      `Environment mismatch: HTTP handler is "${effectiveEnvironment}" but the ` +
+        `injected service is "${serviceEnvironment}". Compose both for the same ` +
+        'environment; refusing to start.',
+    );
+  }
+  if (effectiveEnvironment === Environment.PRODUCTION) {
+    const productionSafe =
+      serviceConfig !== undefined &&
+      serviceConfig.environment === Environment.PRODUCTION &&
+      serviceConfig.storePersistentEncrypted === true &&
+      Number.isInteger(serviceConfig.scryptN) &&
+      serviceConfig.scryptN >= 32768 &&
+      Number.isInteger(serviceConfig.loginRateLimit?.maxAttempts) &&
+      serviceConfig.loginRateLimit.maxAttempts <= 10 &&
+      Number.isFinite(serviceConfig.loginRateLimit?.windowMs) &&
+      serviceConfig.loginRateLimit.windowMs >= 60 * 1000;
+    if (!productionSafe) {
+      throw unsafeConfig(
+        'Production HTTP handler requires a production-configured service ' +
+          '(environment "production", encrypted persistent storage — never ' +
+          'in-memory — scrypt N>=32768, strict login rate limiting). The ' +
+          'injected service is not production-safe; refusing to start.',
+      );
+    }
+    if (secureCookies !== true) {
+      throw unsafeConfig('Session cookies must be Secure in production.');
     }
   }
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1024 || maxBodyBytes > 1024 * 1024) {
@@ -591,6 +639,35 @@ export function createApexHttpHandler(options = {}) {
       },
     },
     {
+      // Voice/manual dispatch (APEX-001/029/030). Without an injected
+      // DispatchService the route is honestly unavailable, never a
+      // silent fallback that skips appointment/ETA/gate checks.
+      method: 'POST',
+      pattern: /^\/dispatch$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        if (!dispatchService) {
+          throw new ApexError(
+            'DISPATCH_NOT_CONFIGURED',
+            'Dispatch is not switched on in this build yet. Nothing was submitted.',
+            { status: 503 },
+          );
+        }
+        const result = await dispatchService.submitDispatch(principal, parseBody(request));
+        return jsonResponse(result.duplicate ? 200 : 201, result);
+      },
+    },
+    {
+      // Fixed Levy & Loom plan (APEX-035): £495 + £79/month, no free
+      // plan/discounts. Read-only; checkout activation is founder-gated.
+      method: 'GET',
+      pattern: /^\/payments\/plan$/,
+      handler: async (request) => {
+        await requireAuth(request);
+        return jsonResponse(200, { plan: levyAndLoomPlan() });
+      },
+    },
+    {
       method: 'GET',
       pattern: /^\/outbox$/,
       handler: async (request) => {
@@ -724,4 +801,66 @@ export function createApexHttpServer(handlerOptions, serverOptions = {}) {
   });
   server.apexHost = host;
   return server;
+}
+
+const APPLICATION_OPTIONS = [
+  'store',
+  'now',
+  'scryptParams',
+  'loginRateLimit',
+  'environment',
+  'allowPublicRegistration',
+  'allowedOrigins',
+  'maxBodyBytes',
+  'cookieSecure',
+  'dispatchService',
+];
+
+/**
+ * Composed application factory (APEX-014 round 3): one environment is
+ * passed to BOTH the service and the HTTP handler, so the two halves
+ * cannot drift into a production handler over a non-production
+ * service. Unknown options are refused, never ignored. Returns
+ * { service, handle, environment } — construction only; binding a
+ * socket / deploying remains a separate, founder-gated step.
+ */
+export function createApexApplication(options = {}) {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw unsafeConfig('Application options must be an object.');
+  }
+  for (const key of Object.keys(options)) {
+    if (!APPLICATION_OPTIONS.includes(key)) {
+      throw unsafeConfig(
+        `Unknown application option "${key}"; refusing to ignore configuration.`,
+      );
+    }
+  }
+  const {
+    store,
+    now,
+    scryptParams,
+    loginRateLimit,
+    environment,
+    allowPublicRegistration,
+    allowedOrigins,
+    maxBodyBytes,
+    cookieSecure,
+  } = options;
+  const effectiveEnvironment = resolveEffectiveEnvironment({ environment });
+  const service = new ApexService({
+    store,
+    ...(now !== undefined ? { now } : {}),
+    ...(scryptParams !== undefined ? { scryptParams } : {}),
+    ...(loginRateLimit !== undefined ? { loginRateLimit } : {}),
+    environment: effectiveEnvironment,
+  });
+  const handle = createApexHttpHandler({
+    service,
+    environment: effectiveEnvironment,
+    ...(allowPublicRegistration !== undefined ? { allowPublicRegistration } : {}),
+    ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+    ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
+    ...(cookieSecure !== undefined ? { cookieSecure } : {}),
+  });
+  return Object.freeze({ service, handle, environment: effectiveEnvironment });
 }

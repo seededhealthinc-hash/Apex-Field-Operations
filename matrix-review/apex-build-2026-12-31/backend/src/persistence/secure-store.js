@@ -58,6 +58,7 @@ export function emptyState() {
     settingsByAccount: {},
     rateCardsByAccount: {},
     outbox: {},
+    dispatches: {},
     audit: [],
   };
 }
@@ -73,6 +74,7 @@ const COLLECTIONS = [
   'settingsByAccount',
   'rateCardsByAccount',
   'outbox',
+  'dispatches',
 ];
 
 export function validateState(state) {
@@ -90,6 +92,10 @@ export function validateState(state) {
   if (!Number.isInteger(state.revision) || state.revision < 0) {
     fail('revision is not a non-negative integer.');
   }
+  // Forward migration within schema v1: state written before the
+  // dispatch slice has no dispatches collection; default it empty
+  // rather than refusing to load a valid encrypted state.
+  if (state.dispatches === undefined) state.dispatches = {};
   for (const name of COLLECTIONS) {
     const value = state[name];
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {

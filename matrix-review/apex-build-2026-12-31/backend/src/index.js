@@ -64,6 +64,30 @@ export {
 } from './domain/apex-service.js';
 export {
   SESSION_COOKIE,
+  createApexApplication,
   createApexHttpHandler,
   createApexHttpServer,
 } from './server/http-app.js';
+
+// Dispatch + integration contracts + outbox worker (local slice):
+// voice/manual intake, APEX-029 hold branch, ETA/gates, Make/ServiceM8/
+// Xero contracts, Levy & Loom £495+£79. Nothing here is live.
+export { DispatchService, evaluateDispatchGates } from './domain/dispatch-service.js';
+export {
+  INTEGRATION_ACTIVATION,
+  MAKE_SCENARIOS,
+  TRANSCRIPTION_LIMITS,
+  assertNoSecretsInPayload,
+  buildCustomerSendPayload,
+  buildHoldMessagePayload,
+  buildLevyAndLoomCheckoutIntent,
+  buildMakeQuoteLogPayload,
+  buildServiceM8JobPayload,
+  buildXeroDraftInvoicePayload,
+  evaluateLevyAndLoomCallback,
+  levyAndLoomPlan,
+  normalizeDispatchIntake,
+  transcriptionAvailability,
+  validateXeroDraftPayload,
+} from './integrations/contracts.js';
+export { OUTBOX_KINDS, OutboxWorker } from './integrations/outbox-worker.js';

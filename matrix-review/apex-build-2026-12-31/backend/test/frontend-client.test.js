@@ -79,11 +79,13 @@ test('end-to-end through the real handler: register via service, login, quote, a
   const decision = await client.decideQuote(quoteId, {
     type: 'approve',
     decisionId: 'dec_client_01',
+    reviewedVersion: created.quote.quoteVersion,
   });
   assert.equal(decision.applied, true);
   const replay = await client.decideQuote(quoteId, {
     type: 'approve',
     decisionId: 'dec_client_01',
+    reviewedVersion: created.quote.quoteVersion,
   });
   assert.equal(replay.duplicate, true, 'same tap retried = same key = no second send');
 
@@ -123,7 +125,7 @@ test('generated decision ids differ per tap; errors surface code/message/issues'
     lines: [{ description: 'Materials', quantity: 1, ratePence: null }],
   });
   await assert.rejects(
-    () => client.decideQuote(created.quote.id, { type: 'approve' }),
+    () => client.decideQuote(created.quote.id, { type: 'approve', reviewedVersion: created.quote.quoteVersion }),
     (error) => error.status === 409 && /Materials/.test(error.message),
   );
   const decisionBodies = calls

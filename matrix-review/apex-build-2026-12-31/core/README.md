@@ -66,7 +66,7 @@ source = 'manual', rateCardId }`.
 
 ### `src/decisions.js` — approve / change / reject idempotency
 `createDecisionState({ quoteId })`, then
-`applyDecision(state, { decisionId, type, quote, note, at })` →
+`applyDecision(state, { decisionId, type, quote, note, at, reviewedVersion })` →
 `{ state, applied, duplicate, blocked, effects, issues, reason }`.
 Input state is never mutated.
 
@@ -76,6 +76,11 @@ Input state is never mutated.
   duplicate, no second send.
 - `approve`/`reject` are terminal; a conflicting later decision is
   blocked with a reason and sends nothing.
+- Approval requires the exact `reviewedVersion` from the visible
+  review on every approve (round 3): omitted/missing/wrong-type/stale
+  blocks (`STALE_QUOTE_VERSION`), stays Pending Review, sends nothing
+  and does not consume the `decisionId`. A recorded review refreshed
+  by another tab never substitutes. Exact replay still reconciles.
 - Only an applied `approve` sends the customer anything (APEX-016):
   `change`/`reject` apply and record history but emit no customer-send
   effect and add nothing to `customerSends`, first time or on replay.

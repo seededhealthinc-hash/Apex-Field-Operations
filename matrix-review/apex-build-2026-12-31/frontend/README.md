@@ -19,8 +19,17 @@ import { createApexApiClient } from './api-client.js';
 const api = createApexApiClient({ baseUrl: 'https://api.example.co.uk' });
 await api.login(email, password);          // cookie set by server (web)
 const { quotes } = await api.listQuotes(); // Pending Review, whitelisted
-await api.decideQuote(quotes[0].id, { type: 'approve' });
+// Approval must carry the exact version from the visible review:
+await api.decideQuote(quotes[0].id, {
+  type: 'approve',
+  reviewedVersion: quotes[0].quoteVersion,
+});
 ```
 
 Tests: `../backend/test/frontend-client.test.js` (bridged to the real
 HTTP handler in-process, no network).
+
+Dispatch: `submitDispatch(dispatch, { intakeKey })` — one intakeKey
+per submission, reused on retry so a lost response reconciles to the
+original job; `getPaymentPlan()` reads the fixed Levy & Loom
+£495 + £79/month plan.

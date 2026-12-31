@@ -193,6 +193,8 @@ test('R2-029: invalid appointment stays Pending Review, blocks approve and Calen
   const approved = await service.decideQuote(owner, quote.id, {
     decisionId: 'dec_appt_001',
     type: 'approve',
+    // Appointment revision bumped the review version (round 3).
+    reviewedVersion: fixed.quote.quoteVersion,
   });
   assert.equal(approved.applied, true);
   const effects = await service.enqueueAppointmentEffects(owner, quote.id);
@@ -218,12 +220,14 @@ test('R2-018: retry with same key after response loss reconciles, one outbox ent
   const committed = await service.decideQuote(owner, quote.id, {
     decisionId: 'dec_loss_001',
     type: 'approve',
+    reviewedVersion: quote.quoteVersion,
   });
   const committedOutboxId = committed.customerSend.outboxId;
 
   const retry = await service.decideQuote(owner, quote.id, {
     decisionId: 'dec_loss_001',
     type: 'approve',
+    reviewedVersion: quote.quoteVersion,
   });
   assert.equal(retry.duplicate, true);
   assert.equal(retry.reconciled, true);
@@ -244,12 +248,19 @@ test('R2-018: client reports unknown outcome and carries the same key for retry'
         ok: true,
         status: 200,
         text: async () =>
-          JSON.stringify({ duplicate: true, reconciled: true, status: 'Approved' }),
+          JSON.stringify({
+            duplicate: true,
+            reconciled: true,
+            decisionId: 'dec_loss_001',
+            status: 'Approved',
+            quoteVersion: 1,
+            customerSend: { outboxId: 'out_1', status: 'pending' },
+          }),
       };
     },
   });
   const lost = await client
-    .decideQuote('qte_1', { type: 'approve', decisionId: 'dec_loss_001' })
+    .decideQuote('qte_1', { type: 'approve', decisionId: 'dec_loss_001', reviewedVersion: 1 })
     .catch((error) => error);
   assert.equal(lost.outcomeUnknown, true);
   assert.equal(lost.decisionId, 'dec_loss_001');
@@ -259,6 +270,7 @@ test('R2-018: client reports unknown outcome and carries the same key for retry'
   const retry = await client.decideQuote('qte_1', {
     type: 'approve',
     decisionId: lost.decisionId,
+    reviewedVersion: 1,
   });
   assert.equal(retry.duplicate, true);
   assert.equal(retry.status, 'Approved');
@@ -284,8 +296,14 @@ test('R2-014: unsafe production auth configuration throws at construction', () =
   for (const options of unsafeHandlers) {
     assert.throws(() => createApexHttpHandler(options), undefined, JSON.stringify(options));
   }
-  // Safe production and local development configurations still construct.
-  assert.equal(typeof createApexHttpHandler({ service, environment: 'production' }), 'function');
+  // Round 3: this service is not production-configured, so a
+  // production handler over it is refused (composition check);
+  // local development still constructs. Production-safe composition
+  // is covered by the round-3 regressions.
+  assert.throws(
+    () => createApexHttpHandler({ service, environment: 'production' }),
+    (e) => e.code === 'UNSAFE_CONFIGURATION',
+  );
   assert.equal(
     typeof createApexHttpHandler({
       service,

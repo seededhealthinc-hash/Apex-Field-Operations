@@ -10,6 +10,12 @@
  *    blocked with a reason and sends nothing.
  *  - "Change requested" is not terminal: after a revision the customer
  *    can still approve or reject.
+ *  - Approval requires the exact reviewedVersion from the visible
+ *    review on EVERY approve (round 3): omitted, missing, wrong-type
+ *    or stale versions block, stay Pending Review and send nothing.
+ *    A server-recorded review never substitutes for the carried
+ *    version, so another tab refreshing the review cannot authorise
+ *    an older view. Exact idempotent replay still reconciles first.
  *  - Only an applied Approve produces a customer send (APEX-016,
  *    Matrix PR3): change and reject apply, record history and consume
  *    their decisionId, but emit no customer-send effect and add nothing
@@ -163,11 +169,10 @@ export function applyDecision(state, decision = {}) {
     note = null,
     at = null,
     reviewedVersion = undefined,
-    expectedVersion = undefined,
-    quoteVersion = undefined,
   } = decision !== null && typeof decision === 'object' ? decision : {};
-  // The version the approver reviewed, however the caller names it.
-  const carriedReviewedVersion = reviewedVersion ?? expectedVersion ?? quoteVersion;
+  // Round 3: only the canonical reviewedVersion carried from the
+  // visible review counts. Aliases/recorded reviews do not substitute.
+  const carriedReviewedVersion = reviewedVersion;
 
   if (!decisionId || typeof decisionId !== 'string') {
     return result(state, {
@@ -276,45 +281,28 @@ export function applyDecision(state, decision = {}) {
         reason: 'Approving needs the quote so its price can be checked first.',
       });
     }
-    // APEX-016 round 2: approval binds to the reviewed version. A
-    // carried reviewedVersion that is not the quote's current version,
-    // or a recorded review of an older version with no fresh carried
-    // version, is stale: blocked, stays Pending Review, no send, and
-    // the decisionId is not consumed, so a deliberate fresh review of
-    // the new version can approve (even reusing this key).
+    // APEX-016 round 3: approval binds to the exact version in the
+    // visible review, carried on this request. Omitted/missing,
+    // wrong-type, non-integer or stale versions are all blocked:
+    // stays Pending Review, no customer send, decisionId not consumed,
+    // so a deliberate fresh review can approve (even reusing this
+    // key). The recorded review in state is deliberately NOT consulted
+    // here — another session/tab refreshing it must not authorise an
+    // older view that omitted or carries an old version.
     const currentVersion =
       Number.isSafeInteger(quote.version) && quote.version >= 1 ? quote.version : null;
     if (
-      carriedReviewedVersion !== undefined &&
-      (!Number.isSafeInteger(carriedReviewedVersion) || carriedReviewedVersion < 1)
+      currentVersion === null ||
+      !Number.isSafeInteger(carriedReviewedVersion) ||
+      carriedReviewedVersion < 1 ||
+      carriedReviewedVersion !== currentVersion
     ) {
-      return result(state, {
-        blocked: true,
-        code: 'STALE_QUOTE_VERSION',
-        reason:
-          'The reviewed quote version is not a valid version number. ' +
-          'Review the current quote and approve that version; nothing was sent.',
-      });
-    }
-    const recordedReview =
-      Number.isSafeInteger(state.reviewedQuoteVersion) && state.reviewedQuoteVersion >= 1
-        ? state.reviewedQuoteVersion
-        : null;
-    const staleCarried =
-      carriedReviewedVersion !== undefined &&
-      currentVersion !== null &&
-      carriedReviewedVersion !== currentVersion;
-    const staleRecorded =
-      recordedReview !== null &&
-      currentVersion !== null &&
-      recordedReview !== currentVersion &&
-      carriedReviewedVersion !== currentVersion;
-    if (staleCarried || staleRecorded) {
-      const reviewed = staleCarried ? carriedReviewedVersion : recordedReview;
       const message =
-        `This quote changed after it was reviewed (reviewed version ${reviewed}, ` +
-        `current version ${currentVersion}). Review the current amount and ` +
-        'approve that version; nothing was sent.';
+        currentVersion === null
+          ? 'This quote has no valid version to review. Reload the current quote and approve that version; nothing was sent.'
+          : carriedReviewedVersion === undefined || carriedReviewedVersion === null
+            ? `Approval needs the exact reviewed version from the quote you are looking at (current version ${currentVersion}). Review the current quote and approve that version; nothing was sent.`
+            : `This quote changed after it was reviewed, or the reviewed version was not valid (reviewed version ${String(carriedReviewedVersion)}, current version ${currentVersion}). Review the current quote and approve that version; nothing was sent.`;
       return result(state, {
         blocked: true,
         code: 'STALE_QUOTE_VERSION',

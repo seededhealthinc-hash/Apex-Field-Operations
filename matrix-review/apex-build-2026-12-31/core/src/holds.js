@@ -252,8 +252,26 @@ function applyTransition(hold, { action, toStatus, slot, alternativeSlot, at }) 
  * The input hold is never mutated.
  */
 export function transitionHold(hold, options = {}) {
-  const { action, alternativeSlot = null, at = null } =
+  const { action, alternativeSlot = null, at = null, now = undefined } =
     options !== null && typeof options === 'object' ? options : {};
+  // Round 3 (APEX-019/020): when the caller supplies an injectable
+  // `now`, a slot starting at or before it can never be confirmed (or
+  // newly offered as an alternative). Backend always supplies it.
+  const nowMs =
+    now === undefined
+      ? null
+      : now instanceof Date
+        ? now.getTime()
+        : typeof now === 'number'
+          ? now
+          : parseStrictIsoInstant(now);
+  if (now !== undefined && !Number.isFinite(nowMs)) {
+    return result(hold, {
+      blocked: true,
+      code: 'INVALID_NOW',
+      reason: 'Hold decision time is invalid; reload and try again. Nothing was sent.',
+    });
+  }
   if (!Object.values(HoldAction).includes(action)) {
     return result(hold, {
       blocked: true,
@@ -312,6 +330,15 @@ export function transitionHold(hold, options = {}) {
       hold.status === HoldStatus.ALTERNATIVE_OFFERED && hold.alternativeSlot
         ? hold.alternativeSlot
         : hold.slot;
+    if (nowMs !== null && parseStrictIsoInstant(bookedSlot.startsAt) <= nowMs) {
+      return result(hold, {
+        blocked: true,
+        code: 'HOLD_SLOT_IN_PAST',
+        reason:
+          'That slot has already started or passed, so it cannot be confirmed. ' +
+          'Offer a future slot instead; nothing was sent.',
+      });
+    }
     return applyTransition(hold, {
       action,
       toStatus: HoldStatus.CONFIRMED,
@@ -331,6 +358,15 @@ export function transitionHold(hold, options = {}) {
   const slotError = validateSlot(alternativeSlot, 'alternativeSlot');
   if (slotError) {
     return result(hold, { blocked: true, code: 'INVALID_SLOT', reason: slotError });
+  }
+  if (nowMs !== null && parseStrictIsoInstant(alternativeSlot.startsAt) <= nowMs) {
+    return result(hold, {
+      blocked: true,
+      code: 'HOLD_SLOT_IN_PAST',
+      reason:
+        'That alternative slot has already started or passed. ' +
+        'Offer a future slot instead; nothing was sent.',
+    });
   }
   const offered = freezeSlot(alternativeSlot);
   const current =

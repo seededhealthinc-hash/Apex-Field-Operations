@@ -46,7 +46,7 @@ test('D1: approving with a different complete quote is blocked, no send, key not
   // Same decisionId still works with the matching quote.
   const matching = createQuote({ id: 'Q-A', lines: completeLines });
   const retry = applyDecision(attempt.state, {
-    decisionId: 'd1', type: 'approve', quote: matching,
+    decisionId: 'd1', type: 'approve', quote: matching, reviewedVersion: matching.version,
   });
   assert.equal(retry.applied, true);
   assert.equal(retry.effects.length, 1);

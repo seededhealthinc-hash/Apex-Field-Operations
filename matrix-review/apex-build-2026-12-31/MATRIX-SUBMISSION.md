@@ -169,3 +169,103 @@ Requested Matrix action: re-verify the seven round-2 findings against
 the new PR3 head, including negative fixtures. No live/Google/
 integration verification is claimed or requested; CI is unverified;
 launch remains NOT READY.
+
+## Round 3 — FAILED verdict at head ba1b11e, comment 8262995124 (Builder remediation, local)
+
+Date: 31 Dec 2026. Local correction only for PR3 retest: not pushed,
+merged, deployed or published by this remediation; no spend, no
+live/integration claims, CI unverified. Launch remains NOT READY and
+this tree is NOT release-ready and carries no release clearance (see
+`CHECKPOINT.md`: APEX-045 wiring, Maps billing/key founder approval,
+native builds/real-device tests, full cross-platform Matrix gate,
+founder publish/spend/live decisions). Builder does not clear its own
+fixes — submitted for independent GPT Matrix re-verification.
+
+Findings addressed:
+
+1. **APEX-016 review binding** — approval now requires the exact
+   `reviewedVersion` carried from the visible review on EVERY approve
+   (core `decisions.js`, backend `decideQuote`, frontend client).
+   Omitted/missing/wrong-type/non-integer/stale versions block
+   `STALE_QUOTE_VERSION`, stay Pending Review, emit no customer send
+   and do not consume the decisionId. The server-recorded review is
+   no longer consulted for approval, so another tab/session refreshing
+   it cannot authorise an older view; aliases (`expectedVersion`,
+   `quoteVersion`, `version`) no longer substitute. Appointment
+   revisions bump the quote review version on any change (identical
+   re-save does not), like line/price/customer-facing revisions.
+   The frontend client refuses an approve without a valid
+   `reviewedVersion` before sending any request and passes it through
+   otherwise. Exact idempotent replay still returns the original
+   outcome with no duplicate send; approve-only send contract kept.
+2. **APEX-018 uncertain result** — frontend client: a malformed,
+   empty, non-object or oversize HTTP 200 is never returned as null
+   success; response bodies are read with a 1 MiB cap (streamed where
+   possible, declared `content-length` checked, oversize treated as
+   ambiguous). Ambiguous mutation responses (malformed 200, proxy/
+   gateway 5xx incl. 502/503/504, network loss, oversize) throw an
+   honest unknown-outcome error carrying the ORIGINAL
+   decisionId/transitionId as the retry key; "nothing was sent" is
+   never claimed for them. Decision success requires a validated
+   acknowledgement shape (applied xor duplicate, matching
+   decisionId/hold id, status, quoteVersion). Same-key retry
+   reconciles to the committed outcome with exactly one effect
+   (mocked fetch). Reads fail definitely (`outcomeUnknown: false`).
+3. **APEX-014 production config composition** — the HTTP handler
+   fails closed across the composed app: a production handler (or an
+   omitted environment, which defaults production-safe) paired with a
+   development/test/unnamed service, an in-memory store, weak scrypt
+   or a lax login limiter throws `UNSAFE_CONFIGURATION` at
+   construction; any named environment mismatch in either direction
+   throws. `ApexService.configuration` exposes a non-secret summary
+   for this check. New `createApexApplication` factory (exported from
+   backend index) passes one environment to both service and handler;
+   unknown options are refused. Production-safe factory startup is
+   tested in isolation with synthetic config (encrypted file store in
+   a temp dir, synthetic key, https origin, Secure cookie); no real
+   secrets/data, nothing deployed.
+4. **APEX-019/020 booking guards** — confirm requires the booked
+   slot start strictly in the future against the injectable `now`
+   (core `transitionHold` guard, always supplied by the backend;
+   past/exactly-now blocked `HOLD_SLOT_IN_PAST`, no outbox,
+   transitionId unconsumed). One confirmed booking per quote,
+   enforced atomically in the serialised store transaction: a second
+   distinct-slot confirm for the same quote blocks
+   `HOLD_QUOTE_ALREADY_BOOKED` (no approved-otherwise flag exists in
+   the product and no client-supplied override is accepted) until
+   the confirmed booking is cancelled. Existing overlap/capacity and
+   dedup guards kept. A daily limit setting does exist
+   (`capacity.maxJobsPerDay`), so it is now enforced at confirm
+   (`HOLD_DAILY_LIMIT_REACHED`; "day" = Europe/London calendar day of
+   slot start, as settings carry no timezone; no limit is invented
+   when settings are absent). Review gate: existing rules allow a
+   hold to confirm before quote approval (Pending Review / Change
+   Requested), so that is kept; a terminally Rejected quote cannot
+   confirm (`HOLD_QUOTE_NOT_ELIGIBLE`). Concurrent distinct-slot
+   confirms for one quote: exactly one succeeds, one outbox entry;
+   same-key retries never duplicate the outbox.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `npm test` — 85/85 pass (was 80; +5 round-3 regressions in
+  `core/test/matrix-pr3-round3-regressions.test.js`).
+- Backend: `npm test` — 137/137 pass at time of run (was 116 at the
+  start of this remediation; +11 round-3 regressions in
+  `backend/test/matrix-pr3-round3-regressions.test.js`, plus 10
+  dispatch-integration tests that appeared in the tree from concurrent
+  work during the run and are not part of this remediation).
+- Existing tests updated only where they encoded the old unsafe
+  behaviour, none weakened or deleted: approves now carry the exact
+  `reviewedVersion` (core decisions/PR3/D1/R1 tests; backend
+  auth-persistence, frontend-client, http-wiring, round-2
+  appointment/response-loss tests, whose mock acknowledgement now
+  matches the validated shape); the round-2 "safe production handler"
+  assertion over a non-production service now expects the composition
+  refusal, and the http-wiring production-cookie test composes a
+  genuinely production-safe app (encrypted store, production scrypt)
+  instead of a production handler over an in-memory service.
+
+Requested Matrix action: re-verify the four round-3 findings against
+the new PR3 head, including negative fixtures. No live/Google/
+integration verification is claimed or requested; CI is unverified;
+launch remains NOT READY; no release clearance is claimed.
