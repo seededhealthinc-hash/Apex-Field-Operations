@@ -300,6 +300,7 @@ test('frontend client: submitDispatch carries one intakeKey, payment plan reads 
               customerSend: false,
               calendarEvent: false,
               mapsCallMade: false,
+              routing: { attempted: false, cacheHit: false, outcome: 'not-attempted' },
               hold: null,
               outbox: { id: 'out_client1', kind: 'make-quote-log', status: 'pending' },
             },

@@ -252,8 +252,17 @@ test('R2-018: client reports unknown outcome and carries the same key for retry'
             duplicate: true,
             reconciled: true,
             decisionId: 'dec_loss_001',
+            decisionType: 'approve',
+            quoteId: 'qte_1',
             status: 'Approved',
             quoteVersion: 1,
+            quote: {
+              id: 'qte_1', status: 'Approved', quoteVersion: 1,
+              decision: {
+                processedDecisionIds: ['dec_loss_001'],
+                history: [{ decisionId: 'dec_loss_001', type: 'approve' }],
+              },
+            },
             customerSend: { outboxId: 'out_1', status: 'pending' },
           }),
       };
@@ -577,11 +586,35 @@ test('R2-024: polyline fully decoded; truncated/out-of-range/malformed rejected'
 // ---- APEX-019/020: hold identity, capacity, retries ----
 
 const SLOT = { startsAt: '2027-01-06T09:00:00Z', endsAt: '2027-01-06T10:00:00Z' };
+// Round 5: every confirm is gate-checked (area/hours/travel/contact),
+// so manual-hold confirms need current settings + recorded fresh
+// travel evidence on the quote. Seeded directly, as dispatch would
+// record it; assertions below are unchanged.
+async function makeConfirmable(store, service, owner, quoteIds, { settings = true, maxOperatives = 2 } = {}) {
+  if (settings) {
+    await service.saveSettings(owner, {
+      serviceArea: { outwardPostcodes: ['SW6'] },
+      schedule: { workingDays: [1, 2, 3, 4, 5], startTime: '08:00', endTime: '17:00' },
+      capacity: { maxJobsPerDay: 4, maxOperatives },
+      autoConfirmEnabled: false,
+    });
+  }
+  await store.transact((state) => {
+    for (const quoteId of quoteIds) {
+      state.quotes[quoteId].travelEvidence = {
+        provider: 'fixture', durationSeconds: 600,
+        evaluatedAt: NOW.toISOString(),
+      };
+    }
+  });
+}
+
 
 test('R2-019/020: duplicate hold for same draft+slot returns the same hold', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await principal(service);
   const { quote } = await service.createQuoteRecord(owner, quoteInput());
+  await makeConfirmable(store, service, owner, [quote.id]);
   const first = await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT });
   const second = await service.createHoldRecord(owner, {
     quoteId: quote.id,
@@ -607,10 +640,11 @@ test('R2-019/020: duplicate hold for same draft+slot returns the same hold', asy
 });
 
 test('R2-019/020: overlapping confirms cannot both succeed at capacity 1', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await principal(service);
   const a = (await service.createQuoteRecord(owner, quoteInput())).quote;
   const b = (await service.createQuoteRecord(owner, quoteInput())).quote;
+  await makeConfirmable(store, service, owner, [a.id, b.id], { maxOperatives: 1 });
   const holdA = (await service.createHoldRecord(owner, { quoteId: a.id, slot: SLOT })).hold;
   const holdB = (
     await service.createHoldRecord(owner, {
@@ -651,7 +685,7 @@ test('R2-019/020: overlapping confirms cannot both succeed at capacity 1', async
 });
 
 test('R2-019/020: settings capacity allows that many overlapping confirms, no more', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await principal(service);
   await service.saveSettings(owner, {
     serviceArea: { outwardPostcodes: ['SW6'] },
@@ -660,10 +694,13 @@ test('R2-019/020: settings capacity allows that many overlapping confirms, no mo
     autoConfirmEnabled: false,
   });
   const holds = [];
+  const quoteIds = [];
   for (let i = 0; i < 3; i += 1) {
     const quote = (await service.createQuoteRecord(owner, quoteInput())).quote;
+    quoteIds.push(quote.id);
     holds.push((await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT })).hold);
   }
+  await makeConfirmable(store, service, owner, quoteIds, { settings: false });
   for (let i = 0; i < 2; i += 1) {
     const result = await service.transitionHoldRecord(owner, holds[i].id, {
       transitionId: `hold_cap_00${i}`,

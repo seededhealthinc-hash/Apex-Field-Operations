@@ -7,7 +7,7 @@ const MAX_PLACE_ID_LENGTH = 300;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 function invalid(message) {
-  return new RoutingError(RoutingErrorCode.INVALID_ADDRESS, { message });
+  return new RoutingError(RoutingErrorCode.INVALID_ADDRESS, { message, providerAttempted: false });
 }
 
 /**
@@ -94,6 +94,7 @@ export function validateRouteRequest(request, { now = () => new Date() } = {}) {
   if (request === null || typeof request !== 'object' || Array.isArray(request)) {
     throw new RoutingError(RoutingErrorCode.INVALID_REQUEST, {
       message: 'A route request with an origin and destination is required.',
+      providerAttempted: false,
     });
   }
   const origin = validateWaypoint(request.origin, 'origin');
@@ -102,6 +103,7 @@ export function validateRouteRequest(request, { now = () => new Date() } = {}) {
   if (waypointKey(origin) === waypointKey(destination)) {
     throw new RoutingError(RoutingErrorCode.INVALID_REQUEST, {
       message: 'The origin and destination must be different.',
+      providerAttempted: false,
     });
   }
 
@@ -115,12 +117,14 @@ export function validateRouteRequest(request, { now = () => new Date() } = {}) {
     if (Number.isNaN(departureTime.getTime())) {
       throw new RoutingError(RoutingErrorCode.INVALID_REQUEST, {
         message: 'The departure time is invalid.',
+        providerAttempted: false,
       });
     }
     // Small grace window for clock skew / "leave now" requests.
     if (departureTime.getTime() < current.getTime() - 60_000) {
       throw new RoutingError(RoutingErrorCode.INVALID_REQUEST, {
         message: 'The departure time must not be in the past.',
+        providerAttempted: false,
       });
     }
     if (departureTime.getTime() < current.getTime()) departureTime = current;

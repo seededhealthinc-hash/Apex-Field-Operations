@@ -392,10 +392,19 @@ test('concurrent double-approve commits exactly one decision and one outbox entr
 });
 
 test('holds persist with idempotent transitions and one customer message each', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await provision(service);
   const principal = await principalFor(service, owner);
   const { quote } = await service.createQuoteRecord(principal, quoteInput());
+  // Round 5: confirm is gate-checked on every path, so this manual
+  // hold needs current settings + recorded fresh travel evidence.
+  await service.saveSettings(principal, validSettings());
+  await store.transact((state) => {
+    state.quotes[quote.id].travelEvidence = {
+      provider: 'fixture', durationSeconds: 600,
+      evaluatedAt: new Date().toISOString(),
+    };
+  });
   const { hold } = await service.createHoldRecord(principal, {
     quoteId: quote.id,
     slot: { startsAt: '2027-01-06T09:00:00Z', endsAt: '2027-01-06T10:00:00Z' },

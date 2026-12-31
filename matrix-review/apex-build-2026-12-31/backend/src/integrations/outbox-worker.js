@@ -25,9 +25,12 @@
  *  - Interrupted sending: an entry left in `sending` past its lease
  *    (worker crashed after claiming, before recording an outcome) is
  *    recovered to `unconfirmed`, never silently re-delivered.
- * Reconciliation is explicit and durable: reconcile() records who/
- * what proved delivered, failed, or provably-not-delivered (back to
- * pending for one retry with the SAME idempotency key).
+ * Reconciliation is explicit, authorised and durable (round 5):
+ * reconcile() requires an identified actor (owner/operator of the
+ * entry's account, or system) plus auditable provider evidence
+ * (proof source + reference) for delivered / failed / provably-not-
+ * delivered (back to pending for one retry with the SAME
+ * idempotency key). Absent proof never requeues.
  */
 import { randomUUID } from 'node:crypto';
 import { ApexError } from '../auth/errors.js';
@@ -112,13 +115,40 @@ export class OutboxWorker {
   }
 
   /**
-   * Durable reconciliation of an `unconfirmed` entry. `outcome` is
-   * 'delivered' (proved delivered), 'failed' (proved terminally not
-   * delivered, do not retry) or 'pending' (proved NOT delivered, so
-   * one retry with the same idempotency key is safe). The proof
-   * note/actor are recorded on the entry.
+   * Durable reconciliation of an `unconfirmed` entry (APEX-018,
+   * round 5). `outcome` is 'delivered' (proved delivered), 'failed'
+   * (proved terminally not delivered, do not retry) or 'pending'
+   * (proved NOT delivered, so one retry with the same idempotency
+   * key is safe).
+   *
+   * Reconciliation is an authorised, auditable act — never a bare
+   * assertion. Every outcome requires:
+   *  - an actor: { id, role, accountId } with role 'owner' or
+   *    'operator' for the entry's own account, or role 'system'
+   *    (the provider-integration reconciler). Aliases accepted:
+   *    actorId/reconciledBy for id, actorRole for role.
+   *  - provider evidence: proof { source, reference, checkedAt? }
+   *    naming where the proof came from (e.g. 'provider-log',
+   *    'provider-status-api', 'customer-confirmation') and the
+   *    provider message/reference id checked. Aliases:
+   *    proofReference + proofSource. A proof carrying an
+   *    assertedOutcome that disagrees with `outcome` is refused.
+   * Missing/unauthorised actor or missing proof is refused with a
+   * typed error and changes nothing — in particular a proved-not-
+   * delivered requeue ('pending') can never be granted on absent
+   * proof, so a second delivery attempt after connection loss
+   * requires evidence of definite non-delivery first. The actor,
+   * proof and outcome are recorded durably on the entry
+   * (`reconciliation` latest + `reconciliations` audit history).
+   * Only `unconfirmed` entries reconcile: reconciling while
+   * `sending`, after `delivered`/`failed`, or twice is refused
+   * (409) and leaves state unchanged. A requeue reuses the SAME
+   * dedupe/idempotency key, so if the original delivery later turns
+   * out to have landed, the provider-side idempotency key prevents
+   * a duplicate effect.
    */
-  async reconcile(entryId, { outcome, reason = null, reconciledBy = null } = {}) {
+  async reconcile(entryId, input = {}) {
+    const { outcome, reason = null } = input ?? {};
     if (!['delivered', 'failed', 'pending'].includes(outcome)) {
       throw new ApexError(
         'RECONCILIATION_OUTCOME_INVALID',
@@ -126,6 +156,8 @@ export class OutboxWorker {
         { status: 422 },
       );
     }
+    const actor = normalizeReconciliationActor(input);
+    const proof = normalizeReconciliationProof(input, outcome, this.#now());
     const at = this.#now();
     return this.#store.transact((state) => {
       const entry = state.outbox[entryId];
@@ -139,12 +171,29 @@ export class OutboxWorker {
           { status: 409 },
         );
       }
-      entry.reconciliation = {
+      if (actor.role !== 'system' && actor.accountId !== entry.accountId) {
+        throw new ApexError(
+          'RECONCILIATION_ACTOR_UNAUTHORIZED',
+          'That actor is not authorised to reconcile this account deliveries.',
+          { status: 403 },
+        );
+      }
+      const record = {
         outcome,
         reason: typeof reason === 'string' ? reason.slice(0, 500) : null,
-        reconciledBy: typeof reconciledBy === 'string' ? reconciledBy.slice(0, 200) : null,
+        actorId: actor.id,
+        actorRole: actor.role,
+        actorAccountId: actor.accountId,
+        // Back-compat display field; the authoritative identity is
+        // actorId/actorRole above, always present now.
+        reconciledBy: actor.id,
+        proof,
+        attemptsAtReconciliation: entry.attempts,
+        idempotencyKey: entry.dedupeKey,
         at: at.toISOString(),
       };
+      entry.reconciliation = record;
+      entry.reconciliations = [...(entry.reconciliations ?? []), structuredClone(record)];
       entry.reconciliationRequired = false;
       if (outcome === 'delivered') {
         entry.status = 'delivered';
@@ -154,8 +203,11 @@ export class OutboxWorker {
       } else if (outcome === 'failed') {
         entry.status = 'failed';
         entry.nextAttemptAt = null;
-        entry.lastError = entry.reconciliation.reason ?? 'Reconciled as failed.';
+        entry.lastError = record.reason ?? 'Reconciled as failed.';
       } else {
+        // Proved not delivered: requeue for one retry. The dedupe/
+        // idempotency key is unchanged, so a late-landing original
+        // and this retry cannot both take effect provider-side.
         entry.status = 'pending';
         entry.nextAttemptAt = at.toISOString();
         entry.lastError = null;
@@ -296,4 +348,80 @@ export class OutboxWorker {
       return { id, kind: entry.kind, outcome: entry.status, attempts: entry.attempts };
     });
   }
+}
+
+const RECONCILIATION_ROLES = ['owner', 'operator', 'system'];
+
+function cleanEvidenceString(value, max) {
+  return typeof value === 'string' && value.trim() !== '' && value.trim().length <= max
+    ? value.trim()
+    : null;
+}
+
+/** Round 5: reconciliation needs an identified, authorised actor. */
+function normalizeReconciliationActor(input) {
+  const raw = input?.actor ?? {};
+  const id = cleanEvidenceString(raw.id ?? input?.actorId ?? input?.reconciledBy, 200);
+  const role = cleanEvidenceString(raw.role ?? input?.actorRole ?? input?.role, 32);
+  const accountId = cleanEvidenceString(
+    raw.accountId ?? input?.actorAccountId ?? input?.accountId,
+    200,
+  );
+  if (!id || !role || !RECONCILIATION_ROLES.includes(role)) {
+    throw new ApexError(
+      'RECONCILIATION_ACTOR_REQUIRED',
+      'Reconciliation requires an identified actor with an authorised role ' +
+        '({ actor: { id, role: "owner" | "operator" | "system", accountId } }). ' +
+        'Nothing was changed.',
+      { status: 422 },
+    );
+  }
+  if (role !== 'system' && !accountId) {
+    throw new ApexError(
+      'RECONCILIATION_ACTOR_REQUIRED',
+      'Reconciliation by an owner/operator requires the actor accountId so it ' +
+        'can be checked against the entry account. Nothing was changed.',
+      { status: 422 },
+    );
+  }
+  return { id, role, accountId };
+}
+
+/** Round 5: reconciliation needs auditable provider evidence. */
+function normalizeReconciliationProof(input, outcome, now) {
+  const raw = input?.proof ?? {};
+  const source = cleanEvidenceString(raw.source ?? input?.proofSource, 100);
+  const reference = cleanEvidenceString(raw.reference ?? input?.proofReference, 200);
+  if (!source || !reference) {
+    throw new ApexError(
+      'RECONCILIATION_PROOF_REQUIRED',
+      'Reconciliation requires provider evidence ' +
+        '({ proof: { source, reference } } naming where delivery was checked ' +
+        'and the provider reference). A bare assertion cannot requeue or ' +
+        'close an unconfirmed delivery. Nothing was changed.',
+      { status: 422 },
+    );
+  }
+  const asserted = raw.assertedOutcome ?? raw.outcome ?? null;
+  if (asserted !== null && asserted !== outcome) {
+    throw new ApexError(
+      'RECONCILIATION_PROOF_MISMATCH',
+      `The proof asserts "${String(asserted)}" but reconciliation outcome is ` +
+        `"${outcome}"; refusing to record contradictory evidence. Nothing was changed.`,
+      { status: 422 },
+    );
+  }
+  let checkedAt = null;
+  if (raw.checkedAt !== undefined && raw.checkedAt !== null) {
+    const ms = Date.parse(raw.checkedAt);
+    if (!Number.isFinite(ms) || ms - now.getTime() > 5 * 60 * 1000) {
+      throw new ApexError(
+        'RECONCILIATION_PROOF_INVALID',
+        'Proof checkedAt must be a valid past timestamp. Nothing was changed.',
+        { status: 422 },
+      );
+    }
+    checkedAt = new Date(ms).toISOString();
+  }
+  return { source, reference, checkedAt, assertedOutcome: asserted };
 }

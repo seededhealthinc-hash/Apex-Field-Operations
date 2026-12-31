@@ -118,28 +118,38 @@ export function buildMakeQuoteLogPayload({
   let routing = null;
   if (routingLog !== null && routingLog !== undefined) {
     requireObject(routingLog, 'Routing log');
-    const outcomes = ['not-attempted', 'succeeded', 'failed'];
+    // Round 5: attempted means an ACTUAL external provider attempt.
+    // A cache hit (outcome 'cache-hit', cacheHit true) and a
+    // validation/no-key refusal (outcome 'failed', attempted false)
+    // are distinct from both a provider call and not-attempted.
+    const outcomes = ['not-attempted', 'succeeded', 'failed', 'cache-hit'];
     if (
       typeof routingLog.attempted !== 'boolean' ||
       !outcomes.includes(routingLog.outcome) ||
-      (routingLog.attempted === false && routingLog.outcome !== 'not-attempted') ||
-      (routingLog.attempted === true && routingLog.outcome === 'not-attempted')
+      (routingLog.attempted === true &&
+        !['succeeded', 'failed'].includes(routingLog.outcome)) ||
+      (routingLog.outcome === 'cache-hit' && routingLog.attempted === true) ||
+      (routingLog.outcome === 'succeeded' && routingLog.attempted === false)
     ) {
       fail(
         'ROUTING_LOG_INVALID',
-        'Routing log must record attempted true/false with a consistent outcome (not-attempted/succeeded/failed).',
+        'Routing log must record attempted (actual external provider attempt) true/false with a consistent outcome (not-attempted/succeeded/failed/cache-hit).',
       );
     }
     routing = {
       attempted: routingLog.attempted,
+      externalAttempted: routingLog.attempted,
+      cacheHit: routingLog.cacheHit === true,
       outcome: routingLog.outcome,
       provider: typeof routingLog.provider === 'string' ? routingLog.provider : null,
       reasonCode: typeof routingLog.reasonCode === 'string' ? routingLog.reasonCode : null,
       geocodeAttempted: routingLog.geocodeAttempted === true,
+      geocodeCacheHit: routingLog.geocodeCacheHit === true,
       geocodeOutcome: outcomes.includes(routingLog.geocodeOutcome)
         ? routingLog.geocodeOutcome
         : 'not-attempted',
       routeAttempted: routingLog.routeAttempted === true,
+      routeCacheHit: routingLog.routeCacheHit === true,
       routeOutcome: outcomes.includes(routingLog.routeOutcome)
         ? routingLog.routeOutcome
         : 'not-attempted',
@@ -178,20 +188,26 @@ export function buildMakeQuoteLogPayload({
     appointmentIssues: structuredClone(appointmentIssues ?? []),
     customerSend: false,
     calendarEvent: false,
-    // Round 4 (APEX-025/027): honest routing log. mapsCall records
-    // whether a Maps/provider call was ACTUALLY attempted, with the
-    // outcome — never inferred from the branch. Routing unconfigured,
-    // missing origin/destination and the invalid-appointment hold
-    // branch all log mapsCall: false / not-attempted.
+    // Rounds 4-5 (APEX-025/027): honest routing log. mapsCall records
+    // whether a Maps/provider call was ACTUALLY attempted externally,
+    // with the outcome — never inferred from the branch. Routing
+    // unconfigured, missing origin/destination, the
+    // invalid-appointment hold branch, validation/no-key refusals
+    // and cache hits all log mapsCall: false (cache hits carry
+    // routing.cacheHit: true / outcome 'cache-hit').
     mapsCall: routing?.attempted === true,
     routing: routing ?? {
       attempted: false,
+      externalAttempted: false,
+      cacheHit: false,
       outcome: 'not-attempted',
       provider: null,
       reasonCode: 'ROUTING_NOT_RECORDED',
       geocodeAttempted: false,
+      geocodeCacheHit: false,
       geocodeOutcome: 'not-attempted',
       routeAttempted: false,
+      routeCacheHit: false,
       routeOutcome: 'not-attempted',
     },
   };

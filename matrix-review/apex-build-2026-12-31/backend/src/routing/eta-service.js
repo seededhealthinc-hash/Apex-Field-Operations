@@ -126,6 +126,27 @@ export function createEtaService({
     return result;
   }
 
+  // Round 5 (APEX-025/027): classify whether a provider failure
+  // involved an actual external attempt, for honest mapsCall
+  // accounting. Validation/no-key refusals are marked false at the
+  // throw site; anything else thrown by the provider itself involved
+  // the provider (a fetch, or the fixture) and is an attempt.
+  async function callProvider(fn) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (error && typeof error === 'object' && error.providerAttempted === undefined) {
+        try {
+          error.providerAttempted = !['NO_API_KEY', 'FEATURE_DISABLED'].includes(error.code);
+        } catch {
+          // Frozen error object: leave unclassified; dispatch treats
+          // an unclassified provider error as an attempt.
+        }
+      }
+      throw error;
+    }
+  }
+
   const service = Object.freeze({
     flags: effectiveFlags,
     environment: effectiveEnvironment,
@@ -133,12 +154,12 @@ export function createEtaService({
     async getRouteEta(request) {
       assertFeatureEnabled(effectiveFlags, 'routing_eta', undefined, { environment: effectiveEnvironment });
       validateRouteRequest(request, { now });
-      return assertProductionResult(await provider.getRouteEta(request));
+      return assertProductionResult(await callProvider(() => provider.getRouteEta(request)));
     },
 
     async geocode(address) {
       assertFeatureEnabled(effectiveFlags, 'routing_eta', undefined, { environment: effectiveEnvironment });
-      return assertProductionResult(await provider.geocode(address));
+      return assertProductionResult(await callProvider(() => provider.geocode(address)));
     },
   });
   etaServiceMeta.set(

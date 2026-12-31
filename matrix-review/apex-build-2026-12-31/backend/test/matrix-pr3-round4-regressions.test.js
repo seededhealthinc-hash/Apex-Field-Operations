@@ -313,6 +313,15 @@ test('R4-018: decision ack must match action status, reviewed version and effect
     quoteId: 'qte_1',
     status: 'Approved',
     quoteVersion: 2,
+    // Round 5: embedded quote with the recorded decision is part of
+    // the real server ack and is required identity evidence.
+    quote: {
+      id: 'qte_1', status: 'Approved', quoteVersion: 2,
+      decision: {
+        processedDecisionIds: ['dec_r4_00001'],
+        history: [{ decisionId: 'dec_r4_00001', type: 'approve' }],
+      },
+    },
     customerSend: { outboxId: 'out_1', status: 'pending' },
   };
   const badAcks = [
@@ -339,6 +348,13 @@ test('R4-018: decision ack must match action status, reviewed version and effect
     fetchImpl: jsonFetch({
       applied: true, decisionId: 'dec_r4_00002', decisionType: 'change', quoteId: 'qte_1',
       status: 'Change Requested', quoteVersion: 1,
+      quote: {
+        id: 'qte_1', status: 'Change Requested', quoteVersion: 1,
+        decision: {
+          processedDecisionIds: ['dec_r4_00002'],
+          history: [{ decisionId: 'dec_r4_00002', type: 'change' }],
+        },
+      },
       customerSend: { outboxId: 'out_1', status: 'pending' },
     }),
   });
@@ -361,7 +377,9 @@ test('R4-018: dispatch and hold acks are action/identity validated', async () =>
     dispatch: {
       intakeKey: 'intake-r4-ack01', branch: 'pending-review',
       quote: { id: 'qte_1', status: 'Pending Review' },
-      customerSend: false, calendarEvent: false, mapsCallMade: true, hold: null,
+      customerSend: false, calendarEvent: false, mapsCallMade: true,
+      routing: { attempted: true, cacheHit: false, outcome: 'succeeded' },
+      hold: null,
       outbox: { id: 'out_1', kind: 'make-quote-log', status: 'pending' },
     },
   };
@@ -384,12 +402,17 @@ test('R4-018: dispatch and hold acks are action/identity validated', async () =>
 
   const goodHold = {
     applied: true, transitionId: 'hold_r4_0001', action: 'confirm',
-    hold: { id: 'hold_1', status: 'Confirmed' },
+    hold: {
+      id: 'hold_1', quoteId: 'qte_1', status: 'Confirmed',
+      slot: { startsAt: '2027-01-06T09:00:00Z', endsAt: '2027-01-06T10:00:00Z' },
+      alternativeSlot: null,
+      history: [{ action: 'confirm', fromStatus: 'Held', toStatus: 'Confirmed' }],
+    },
     customerSend: { outboxId: 'out_1', status: 'pending' },
   };
   for (const ack of [
-    { ...goodHold, hold: { id: 'hold_1', status: 'Held' } },
-    { ...goodHold, hold: { id: 'hold_2', status: 'Confirmed' } },
+    { ...goodHold, hold: { ...goodHold.hold, status: 'Held' } },
+    { ...goodHold, hold: { ...goodHold.hold, id: 'hold_2' } },
     { applied: true, action: 'confirm', hold: goodHold.hold, customerSend: goodHold.customerSend },
     { ...goodHold, customerSend: null },
     { ...goodHold, transitionId: 'hold_other_1' },
@@ -455,7 +478,9 @@ test('R4-018: generic connection loss is unconfirmed (never auto-retried); recon
 
   // Proved not delivered -> back to pending, retry with SAME key.
   const reconciled = await worker.reconcile(entryId, {
-    outcome: 'pending', reason: 'Provider log shows no delivery', reconciledBy: 'owner',
+    outcome: 'pending', reason: 'Provider log shows no delivery',
+    actor: { id: 'owner-1', role: 'owner', accountId: principal.accountId },
+    proof: { source: 'provider-log', reference: 'prov-check-r4-1' },
   });
   assert.equal(reconciled.status, 'pending');
   assert.equal(reconciled.reconciliation.reason, 'Provider log shows no delivery');
@@ -523,7 +548,9 @@ test('R4-018: interrupted sending recovers to unconfirmed without duplicate deli
   assert.equal((await worker.runOnce()).length, 0, 'recovered entry is not re-delivered');
   assert.equal(deliveries, 0);
   const reconciled = await worker.reconcile(entryId, {
-    outcome: 'delivered', reason: 'Customer confirmed receipt', reconciledBy: 'owner',
+    outcome: 'delivered', reason: 'Customer confirmed receipt',
+    actor: { id: 'owner-1', role: 'owner', accountId: principal.accountId },
+    proof: { source: 'customer-confirmation', reference: 'cust-confirm-r4-1' },
   });
   assert.equal(reconciled.status, 'delivered');
   assert.equal(deliveries, 0, 'reconciliation never sends');

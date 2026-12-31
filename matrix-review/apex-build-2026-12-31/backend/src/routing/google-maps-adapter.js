@@ -115,7 +115,7 @@ export class GoogleMapsRoutingAdapter {
   }
 
   #requireKey() {
-    if (!this.#apiKey) throw new RoutingError(RoutingErrorCode.NO_API_KEY);
+    if (!this.#apiKey) throw new RoutingError(RoutingErrorCode.NO_API_KEY, { providerAttempted: false });
   }
 
   async getRouteEta(request) {

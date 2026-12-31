@@ -33,3 +33,11 @@ Dispatch: `submitDispatch(dispatch, { intakeKey })` — one intakeKey
 per submission, reused on retry so a lost response reconciles to the
 original job; `getPaymentPlan()` reads the fixed Levy & Loom
 £495 + £79/month plan.
+
+Round 5 (APEX-018): acknowledgement identity is exact and required —
+decision acks must name the quote and action and embed the quote
+with the recorded decision; hold/dispatch/create-hold acks must
+match the requested action/quote/slot/routing log. An ack lacking
+identity is unknown-outcome carrying the original retry key, never
+success. Real server acks and duplicate replays validate through
+the HTTP wiring tests.

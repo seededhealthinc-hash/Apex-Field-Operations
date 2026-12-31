@@ -185,11 +185,22 @@ test('R3-016: appointment revision bumps review version; pre-edit approval block
 // ---- APEX-018: uncertain results in the frontend client ----
 
 function ackBody(decisionId, overrides = {}) {
+  // Round 5: full server ack shape — exact quote/action identity and
+  // the recorded decision in the embedded quote are required.
   return JSON.stringify({
     applied: true,
     decisionId,
+    decisionType: 'approve',
+    quoteId: 'qte_1',
     status: 'Approved',
     quoteVersion: 1,
+    quote: {
+      id: 'qte_1', status: 'Approved', quoteVersion: 1,
+      decision: {
+        processedDecisionIds: [decisionId],
+        history: [{ decisionId, type: 'approve' }],
+      },
+    },
     customerSend: { outboxId: 'out_1', status: 'pending' },
     ...overrides,
   });
@@ -510,9 +521,33 @@ test('R3-014: production-safe factory startup succeeds in isolation (synthetic)'
 
 const SLOT_A = { startsAt: '2027-01-06T09:00:00Z', endsAt: '2027-01-06T10:00:00Z' };
 const SLOT_B = { startsAt: '2027-01-06T11:00:00Z', endsAt: '2027-01-06T12:00:00Z' };
+// Round 5: every confirm is gate-checked, so manual confirms need
+// current settings + recorded fresh travel evidence (as dispatch
+// would record). Assertions below are unchanged.
+async function makeConfirmable(store, service, owner, quoteIds, {
+  settings = true,
+  evaluatedAt = '2027-01-05T09:00:00.000Z',
+} = {}) {
+  if (settings) {
+    await service.saveSettings(owner, {
+      serviceArea: { outwardPostcodes: ['SW6'] },
+      schedule: { workingDays: [1, 2, 3, 4, 5], startTime: '08:00', endTime: '17:00' },
+      capacity: { maxJobsPerDay: 4, maxOperatives: 2 },
+      autoConfirmEnabled: false,
+    });
+  }
+  await store.transact((state) => {
+    for (const quoteId of quoteIds) {
+      state.quotes[quoteId].travelEvidence = {
+        provider: 'fixture', durationSeconds: 600, evaluatedAt,
+      };
+    }
+  });
+}
+
 
 test('R3-019/020: past/expired hold cannot confirm, no outbox, key not consumed', async () => {
-  const { service, setNow } = makeService();
+  const { store, service, setNow } = makeService();
   const owner = await principal(service);
   const { quote } = await service.createQuoteRecord(owner, quoteInput());
   const { hold } = await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT_A });
@@ -546,6 +581,9 @@ test('R3-019/020: past/expired hold cannot confirm, no outbox, key not consumed'
     alternativeSlot: { startsAt: '2027-01-07T09:00:00Z', endsAt: '2027-01-07T10:00:00Z' },
   });
   assert.equal(offered.applied, true);
+  await makeConfirmable(store, service, owner, [quote.id], {
+    evaluatedAt: '2027-01-06T09:30:00.000Z',
+  });
   const confirmed = await service.transitionHoldRecord(owner, hold.id, {
     transitionId: 'hold_r3_past2',
     action: 'confirm',
@@ -555,9 +593,10 @@ test('R3-019/020: past/expired hold cannot confirm, no outbox, key not consumed'
 });
 
 test('R3-019/020: two nonoverlapping holds for same quote cannot both confirm', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await principal(service);
   const { quote } = await service.createQuoteRecord(owner, quoteInput());
+  await makeConfirmable(store, service, owner, [quote.id]);
   const holdA = (await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT_A })).hold;
   const holdB = (await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT_B })).hold;
   assert.notEqual(holdA.id, holdB.id);
@@ -606,9 +645,10 @@ test('R3-019/020: two nonoverlapping holds for same quote cannot both confirm', 
 });
 
 test('R3-019/020: concurrent distinct-slot confirms for same quote — exactly one wins', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await principal(service);
   const { quote } = await service.createQuoteRecord(owner, quoteInput());
+  await makeConfirmable(store, service, owner, [quote.id]);
   const holdA = (await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT_A })).hold;
   const holdB = (await service.createHoldRecord(owner, { quoteId: quote.id, slot: SLOT_B })).hold;
 
@@ -634,7 +674,7 @@ test('R3-019/020: concurrent distinct-slot confirms for same quote — exactly o
 });
 
 test('R3-019/020: daily limit from settings is enforced; rejected quote cannot confirm', async () => {
-  const { service } = makeService();
+  const { store, service } = makeService();
   const owner = await principal(service);
   await service.saveSettings(owner, {
     serviceArea: { outwardPostcodes: ['SW6'] },
@@ -646,6 +686,7 @@ test('R3-019/020: daily limit from settings is enforced; rejected quote cannot c
   const quoteB = (await service.createQuoteRecord(owner, quoteInput())).quote;
   const holdA = (await service.createHoldRecord(owner, { quoteId: quoteA.id, slot: SLOT_A })).hold;
   const holdB = (await service.createHoldRecord(owner, { quoteId: quoteB.id, slot: SLOT_B })).hold;
+  await makeConfirmable(store, service, owner, [quoteA.id, quoteB.id], { settings: false });
 
   // Existing rule preserved: a Pending Review quote's hold may confirm
   // (no approval gate is invented here).
@@ -675,6 +716,7 @@ test('R3-019/020: daily limit from settings is enforced; rejected quote cannot c
       slot: { startsAt: '2027-01-07T09:00:00Z', endsAt: '2027-01-07T10:00:00Z' },
     })
   ).hold;
+  await makeConfirmable(store, service, owner, [quoteC.id], { settings: false });
   const confirmedC = await service.transitionHoldRecord(owner, holdC.id, {
     transitionId: 'hold_r3_day_c',
     action: 'confirm',

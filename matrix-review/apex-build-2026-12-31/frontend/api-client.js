@@ -92,9 +92,13 @@ function validCustomerSend(value) {
 function validDecisionAck(payload, { quoteId, type, decisionId, reviewedVersion }) {
   if (!isPlainObject(payload)) return false;
   if ((payload.applied === true) === (payload.duplicate === true)) return false;
+  // Round 5 (APEX-018): exact identity is REQUIRED, never optional.
+  // An acknowledgement lacking the quote id or the action identity
+  // (decisionType) — however plausible its status/effect look — is
+  // not evidence this decision landed; it is unknown-outcome.
   if (payload.decisionId !== decisionId) return false;
-  if (payload.decisionType !== undefined && payload.decisionType !== type) return false;
-  if (payload.quoteId !== undefined && payload.quoteId !== quoteId) return false;
+  if (payload.decisionType !== type) return false;
+  if (payload.quoteId !== quoteId) return false;
   if (!QUOTE_STATUSES.includes(payload.status)) return false;
   if (!Number.isSafeInteger(payload.quoteVersion) || payload.quoteVersion < 1) return false;
   const expectedStatus = {
@@ -115,17 +119,26 @@ function validDecisionAck(payload, { quoteId, type, decisionId, reviewedVersion 
     // Change/reject send the customer nothing — ever.
     return false;
   }
-  if (payload.quote !== undefined) {
-    if (!isPlainObject(payload.quote)) return false;
-    if (payload.quote.id !== quoteId) return false;
-    if (payload.quote.status !== payload.status) return false;
-    if (
-      payload.quote.quoteVersion !== undefined &&
-      payload.quote.quoteVersion !== payload.quoteVersion
-    ) {
-      return false;
-    }
+  // The embedded quote must be present and consistent: same quote,
+  // same status, same version, and its recorded decision history
+  // must contain THIS decisionId with THIS action type.
+  if (!isPlainObject(payload.quote)) return false;
+  if (payload.quote.id !== quoteId) return false;
+  if (payload.quote.status !== payload.status) return false;
+  if (payload.quote.quoteVersion !== payload.quoteVersion) return false;
+  const decision = payload.quote.decision;
+  if (!isPlainObject(decision)) return false;
+  if (
+    !Array.isArray(decision.processedDecisionIds) ||
+    !decision.processedDecisionIds.includes(decisionId)
+  ) {
+    return false;
   }
+  if (!Array.isArray(decision.history)) return false;
+  const recorded = decision.history.find(
+    (entry) => isPlainObject(entry) && entry.decisionId === decisionId,
+  );
+  if (!recorded || recorded.type !== type) return false;
   return true;
 }
 
@@ -146,22 +159,48 @@ function validDispatchAck(payload, { intakeKey }) {
   if (!OUTBOX_STATUSES.includes(dispatch.outbox.status)) return false;
   if (typeof dispatch.outbox.id !== 'string' || dispatch.outbox.id === '') return false;
   if (typeof dispatch.mapsCallMade !== 'boolean') return false;
+  // Round 5: the routing log must be present and agree with
+  // mapsCallMade (actual external attempt only; cache hits are
+  // reported separately and never as a Maps call).
+  if (!isPlainObject(dispatch.routing)) return false;
+  if (dispatch.routing.attempted !== dispatch.mapsCallMade) return false;
+  if (
+    dispatch.routing.cacheHit !== undefined &&
+    typeof dispatch.routing.cacheHit !== 'boolean'
+  ) {
+    return false;
+  }
   if (dispatch.hold !== null && dispatch.hold !== undefined) {
     if (!isPlainObject(dispatch.hold) || !HOLD_STATUSES.includes(dispatch.hold.status)) {
       return false;
     }
+    // The provisional hold must belong to THIS dispatch's quote.
+    if (typeof dispatch.hold.id !== 'string' || dispatch.hold.id === '') return false;
+    if (dispatch.hold.quoteId !== dispatch.quote.id) return false;
   }
   return true;
+}
+
+function validSlotShape(slot) {
+  return (
+    isPlainObject(slot) &&
+    Number.isFinite(Date.parse(slot.startsAt)) &&
+    Number.isFinite(Date.parse(slot.endsAt)) &&
+    Date.parse(slot.endsAt) > Date.parse(slot.startsAt)
+  );
 }
 
 function validHoldAck(payload, { holdId, action, transitionId, alternativeSlot }) {
   if (!isPlainObject(payload)) return false;
   if ((payload.applied === true) === (payload.duplicate === true)) return false;
   if (payload.transitionId !== transitionId) return false;
-  if (payload.action !== undefined && payload.action !== action) return false;
+  // Round 5: action identity is required, not optional.
+  if (payload.action !== action) return false;
   if (!isPlainObject(payload.hold)) return false;
   if (payload.hold.id !== holdId) return false;
+  if (typeof payload.hold.quoteId !== 'string' || payload.hold.quoteId === '') return false;
   if (!HOLD_STATUSES.includes(payload.hold.status)) return false;
+  if (!validSlotShape(payload.hold.slot)) return false;
   const expectedStatus = {
     confirm: 'Confirmed',
     alternative: 'Alternative Offered',
@@ -171,9 +210,15 @@ function validHoldAck(payload, { holdId, action, transitionId, alternativeSlot }
   if (payload.applied === true) {
     if (payload.hold.status !== expectedStatus) return false;
     if (!validCustomerSend(payload.customerSend)) return false;
+    // The recorded history must end with this action.
+    if (!Array.isArray(payload.hold.history) || payload.hold.history.length === 0) {
+      return false;
+    }
+    const last = payload.hold.history[payload.hold.history.length - 1];
+    if (!isPlainObject(last) || last.action !== action) return false;
     if (action === 'alternative' && alternativeSlot) {
       const offered = payload.hold.alternativeSlot;
-      if (!isPlainObject(offered)) return false;
+      if (!validSlotShape(offered)) return false;
       if (Date.parse(offered.startsAt) !== Date.parse(alternativeSlot.startsAt)) return false;
       if (Date.parse(offered.endsAt) !== Date.parse(alternativeSlot.endsAt)) return false;
     }
@@ -569,6 +614,9 @@ export function createApexApiClient(options = {}) {
     },
     async createHold(hold) {
       const payload = await request('POST', '/holds', hold);
+      // Round 5: exact identity required — the acked hold must belong
+      // to the requested quote and carry the requested slot; an ack
+      // lacking quote/slot identity is unknown-outcome, not success.
       const ackValid =
         isPlainObject(payload) &&
         (payload.applied === true) !== (payload.duplicate === true) &&
@@ -576,7 +624,19 @@ export function createApexApiClient(options = {}) {
         typeof payload.hold.id === 'string' &&
         payload.hold.id !== '' &&
         HOLD_STATUSES.includes(payload.hold.status) &&
-        (hold?.quoteId === undefined || payload.hold.quoteId === hold.quoteId);
+        typeof hold?.quoteId === 'string' &&
+        payload.hold.quoteId === hold.quoteId &&
+        validSlotShape(payload.hold.slot) &&
+        validSlotShape(hold?.slot) &&
+        // Requested slot must be the hold's slot, or (duplicate
+        // reconciliation) its offered alternative slot.
+        ((Date.parse(payload.hold.slot.startsAt) === Date.parse(hold.slot.startsAt) &&
+          Date.parse(payload.hold.slot.endsAt) === Date.parse(hold.slot.endsAt)) ||
+          (validSlotShape(payload.hold.alternativeSlot) &&
+            Date.parse(payload.hold.alternativeSlot.startsAt) ===
+              Date.parse(hold.slot.startsAt) &&
+            Date.parse(payload.hold.alternativeSlot.endsAt) ===
+              Date.parse(hold.slot.endsAt)));
       if (!ackValid) {
         const error = unknownOutcomeError(200, 'hold creation acknowledgement was malformed');
         if (hold?.idempotencyKey) error.idempotencyKey = hold.idempotencyKey;

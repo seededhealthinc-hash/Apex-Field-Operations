@@ -68,12 +68,43 @@ export function dispatchConfiguration(dispatchService) {
   return dispatchMeta.get(dispatchService) ?? null;
 }
 
+// Round 5 (APEX-030/025/027): in-process single-flight for routing
+// work, keyed by store identity then account+intake_key, so concurrent
+// same-key submissions — including through two DispatchService
+// instances sharing one store in this process — run at most one
+// geocode+route sequence; the loser waits, then reconciles to the
+// completed dispatch with no extra provider call. This does NOT span
+// processes: two processes sharing one store can still both route
+// before either commits (the durable reservation/commit still yields
+// exactly one quote/hold/outbox, and a recorded routing outcome is
+// reused on resume). Multi-process single-flight needs a store-level
+// lease/lock in the production persistence layer — not claimed here.
+const dispatchInFlight = new WeakMap(); // store -> Map<registryKey, Promise>
+function inFlightFor(store) {
+  let map = dispatchInFlight.get(store);
+  if (!map) {
+    map = new Map();
+    dispatchInFlight.set(store, map);
+  }
+  return map;
+}
+
 function fail(code, message, status = 422) {
   throw new ApexError(code, message, { status });
 }
 
 function unsafeConfig(message) {
   return new ApexError('UNSAFE_CONFIGURATION', message, { status: 500 });
+}
+
+/** Routing outcomes are recorded durably on the reservation (round 5);
+ * keep only JSON-safe evidence (Dates become ISO strings). */
+function serializeRouting(routing) {
+  return JSON.parse(
+    JSON.stringify(routing, (key, value) =>
+      value instanceof Date ? value.toISOString() : value,
+    ),
+  );
 }
 
 export class DispatchService {
@@ -225,8 +256,32 @@ export class DispatchService {
         'Every dispatch needs an intake_key (8-128 letters/numbers/-/_) so a retry or double-tap can never create the job twice.',
       );
     }
-    const intake = normalizeDispatchIntake(input);
     const registryKey = `${principal.accountId}:${intakeKey}`;
+    const inFlight = inFlightFor(this.#store);
+    const leader = inFlight.get(registryKey);
+    if (leader) {
+      // Concurrent same-key submission: wait for the leader, then run
+      // the normal path, which reconciles to the completed dispatch
+      // (or resumes the reservation if the leader was interrupted)
+      // without a second routing sequence.
+      try {
+        await leader;
+      } catch {
+        // Leader failed/interrupted: fall through and resume.
+      }
+      return this.submitDispatch(principal, input);
+    }
+    const work = this.#submitDispatchOnce(principal, input, intakeKey, registryKey);
+    inFlight.set(registryKey, work);
+    try {
+      return await work;
+    } finally {
+      if (inFlight.get(registryKey) === work) inFlight.delete(registryKey);
+    }
+  }
+
+  async #submitDispatchOnce(principal, input, intakeKey, registryKey) {
+    const intake = normalizeDispatchIntake(input);
     const quoteInput = {
       customer: input.customer ?? {},
       job: {
@@ -272,7 +327,34 @@ export class DispatchService {
       origin: stored.origin ?? null,
       originAddress: stored.originAddress ?? null,
     };
-    const routing = await this.#route(storedInput);
+    // Round 5: reuse a durably recorded routing outcome on resume
+    // (interruption after routing, restart, another instance) instead
+    // of calling the provider again for the same intake; otherwise
+    // route once and record the outcome before committing, so a
+    // commit interruption still resumes without a second provider
+    // sequence. A crash DURING the provider call itself cannot be
+    // recorded and a retry may re-call — stated honestly in docs.
+    let routing = stored.routing ?? null;
+    if (!routing) {
+      routing = await this.#route(storedInput);
+      const recorded = await this.#service.recordDispatchRouting(principal, {
+        registryKey,
+        routing: serializeRouting(routing),
+      });
+      if (recorded === null) {
+        // Completed by a racing writer while we routed: reconcile.
+        const done = await this.#service.reserveDispatch(principal, {
+          registryKey,
+          intakeKey,
+          reservation: { source: stored.source },
+        });
+        if (done.status === 'completed') {
+          return { duplicate: true, reconciled: true, dispatch: done.dispatch };
+        }
+      } else {
+        routing = recorded;
+      }
+    }
     const committed = await this.#service.commitDispatch(principal, {
       registryKey,
       intakeKey,
@@ -293,11 +375,18 @@ export class DispatchService {
   }
 
   /**
-   * Geocode + ETA with an honest routing log (APEX-025/027): records
-   * what was actually attempted and each stage's outcome. Invalid
-   * appointment, unconfigured routing and missing origin/destination
-   * attempt nothing; a failed geocode attempts no route; a failed
-   * route keeps the successful geocode.
+   * Geocode + ETA with an honest routing log (APEX-025/027, round 5):
+   * records what was ACTUALLY attempted externally and each stage's
+   * outcome. `attempted`/`externalAttempted` and the per-stage
+   * `*Attempted` flags are true only on an actual provider attempt;
+   * a cache hit (`cached: true` from the adapter) is recorded as
+   * `cacheHit`/`*CacheHit` with stage outcome 'cache-hit' and is NOT
+   * an external attempt; validation/no-key refusals
+   * (providerAttempted: false) attempt nothing. Overall outcome is
+   * 'cache-hit' only when routing succeeded with no external attempt.
+   * Invalid appointment, unconfigured routing and missing
+   * origin/destination attempt nothing; a failed geocode attempts no
+   * route; a failed route keeps the successful geocode.
    */
   async #route(storedInput) {
     const jobInput = storedInput.job ?? {};
@@ -307,13 +396,22 @@ export class DispatchService {
     });
     const log = {
       attempted: false,
+      externalAttempted: false,
+      cacheHit: false,
       outcome: 'not-attempted',
       provider: null,
       reasonCode: null,
       geocodeAttempted: false,
+      geocodeCacheHit: false,
       geocodeOutcome: 'not-attempted',
       routeAttempted: false,
+      routeCacheHit: false,
       routeOutcome: 'not-attempted',
+    };
+    const syncAttempted = () => {
+      log.attempted = log.geocodeAttempted || log.routeAttempted;
+      log.externalAttempted = log.attempted;
+      log.cacheHit = log.geocodeCacheHit || log.routeCacheHit;
     };
     if (!appointment.valid) {
       // APEX-029: invalid/missing/past appointment => NO Maps call.
@@ -354,16 +452,23 @@ export class DispatchService {
       };
     }
     let geocode = null;
-    log.attempted = true;
-    log.geocodeAttempted = true;
     try {
       geocode = await this.#etaService.geocode(destinationAddress);
-      log.geocodeOutcome = 'succeeded';
+      if (geocode?.cached === true) {
+        log.geocodeCacheHit = true;
+        log.geocodeOutcome = 'cache-hit';
+      } else {
+        log.geocodeAttempted = true;
+        log.geocodeOutcome = 'succeeded';
+      }
       log.provider = geocode?.provider ?? log.provider;
     } catch (error) {
+      // Validation/no-key refusal: no external attempt was made.
+      log.geocodeAttempted = error?.providerAttempted !== false;
       log.geocodeOutcome = 'failed';
       log.outcome = 'failed';
       log.reasonCode = error?.code ?? 'ROUTING_FAILED';
+      syncAttempted();
       return {
         appointment,
         eta: null,
@@ -376,7 +481,7 @@ export class DispatchService {
         routingLog: log,
       };
     }
-    log.routeAttempted = true;
+    syncAttempted();
     try {
       const eta = await this.#etaService.getRouteEta({
         origin,
@@ -385,14 +490,23 @@ export class DispatchService {
           : { address: destinationAddress },
         departureTime: this.#now(),
       });
-      log.routeOutcome = 'succeeded';
-      log.outcome = 'succeeded';
+      if (eta?.cached === true) {
+        log.routeCacheHit = true;
+        log.routeOutcome = 'cache-hit';
+      } else {
+        log.routeAttempted = true;
+        log.routeOutcome = 'succeeded';
+      }
+      syncAttempted();
+      log.outcome = log.attempted ? 'succeeded' : 'cache-hit';
       log.provider = eta?.provider ?? log.provider;
       return { appointment, eta, geocode, etaIssue: null, routingLog: log };
     } catch (error) {
+      log.routeAttempted = error?.providerAttempted !== false;
       log.routeOutcome = 'failed';
       log.outcome = 'failed';
       log.reasonCode = error?.code ?? 'ROUTING_FAILED';
+      syncAttempted();
       return {
         appointment,
         eta: null,
@@ -476,6 +590,17 @@ export class DispatchService {
       routingLog,
     });
     return {
+      // Round 5: recorded on the quote at commit so manual/legacy
+      // holds confirm against this same travel evidence.
+      travelEvidence: eta
+        ? {
+            provider: eta.provider ?? null,
+            durationSeconds: eta.durationSeconds,
+            departureTime: eta.departureTime ?? null,
+            estimatedArrivalTime: eta.estimatedArrivalTime ?? null,
+            evaluatedAt: this.#now().toISOString(),
+          }
+        : null,
       hold: holdPlan,
       outbox: {
         dedupeKey: `make-quote-log:${principal.accountId}:${intakeKey}`,
@@ -519,7 +644,10 @@ export class DispatchService {
         // Dispatch itself never sends/confirms/books anything.
         customerSend: false,
         calendarEvent: false,
+        // Round 5: true only on an actual external provider attempt;
+        // a cache hit is reported separately, never as a Maps call.
         mapsCallMade: routingLog.attempted === true,
+        routingCacheHit: routingLog.cacheHit === true,
         outbox: { id: outboxId, kind: 'make-quote-log', status: 'pending' },
       }),
     };

@@ -392,3 +392,136 @@ Requested Matrix action: re-verify the five round-4 findings against
 the new PR3 head, including negative fixtures. No live/Google/
 integration verification is claimed or requested; CI is unverified;
 launch remains NOT READY; no release clearance is claimed.
+
+## Round 5 — FAILED verdict at head b871286, comment 8264261322 (Builder remediation, local)
+
+Date: 31 Dec 2026. Local correction only for PR3 retest on branch
+`matrix-review-head-20261231`: not pushed, merged, deployed or
+published by this remediation; no spend, no live/integration claims,
+CI unverified, integration unverified. Launch remains NOT READY and
+this tree is NOT release-ready and carries no release clearance (see
+`CHECKPOINT.md`: APEX-045 wiring, Maps billing/key founder approval,
+native builds/real-device tests, full cross-platform Matrix gate,
+founder publish/spend/live decisions). Builder does not clear its own
+fixes — submitted for independent GPT Matrix re-verification.
+Mocked/synthetic only; Pending Review default, no invented variable
+price, approve-only customer send, Levy & Loom only payment route,
+no client gate-override flag (all unchanged). Each finding was first
+reproduced with a local probe script (manual-slot bypass confirmed,
+alternative beyond closing confirmed, proof-less reconcile requeued
+and redelivered, fabricated ack accepted, concurrent same-key made
+4 provider calls, cache hit reported mapsCallMade:true), then fixed
+and re-probed clean.
+
+Findings addressed:
+
+1. **APEX-019/020/026 booking gates on every confirm path** — confirm
+   now gate-checks dispatch, manual, alternative-slot and legacy
+   holds alike; "no gate snapshot" never means "no gates". Evidence
+   is derived from current settings, the quote's site/customer and
+   recorded travel evidence (stored on the quote at dispatch commit;
+   manual holds snapshot derived evidence at creation; sibling-hold
+   and dispatch-registry evidence derived for legacy records).
+   Missing, untimestamped, future-dated or stale (>24h) travel
+   evidence blocks. The schedule gate uses the ACTUAL slot interval
+   (startsAt..endsAt) against working hours, not the configured
+   nominal duration, so an alternative ending after closing blocks
+   while ending exactly at closing passes. Blocked confirm:
+   `HOLD_GATE_FAILED` with reasons, no outbox entry, transitionId
+   unconsumed; fixing the evidence (widening area/hours, valid slot,
+   fresh travel evidence) confirms with the same key — all tested,
+   including the exact manual different-slot bypass probe.
+2. **APEX-018 reconciliation/ack integrity** — `OutboxWorker.reconcile`
+   requires an identified, authorised actor
+   (`{ actor: { id, role: 'owner'|'operator'|'system', accountId } }`,
+   owner/operator checked against the entry's account) AND auditable
+   provider evidence (`{ proof: { source, reference, checkedAt? } }`)
+   for every outcome; absent/unauthorised actor or absent/
+   contradictory proof is refused and changes nothing, so connection
+   loss can no longer be requeued on a bare assertion. Actor + proof
+   recorded durably (`reconciliation` + `reconciliations` history).
+   Races validated: reconcile while `sending`, after delivered, and
+   double reconcile all 409 with state unchanged; proved-not-
+   delivered requeue reuses the same idempotency key and a
+   late-landing original cannot duplicate the provider effect
+   (tested with a key-deduping transport). Frontend acks require
+   exact identity: decision ack must carry quoteId + decisionType +
+   decisionId and an embedded quote (same id/status/version) whose
+   recorded history contains that decision with that action;
+   change/reject, hold (action/quoteId/slot/history), dispatch
+   (routing log agreeing with mapsCallMade, hold belonging to the
+   dispatched quote) and create-hold (requested quote/slot) acks are
+   checked consistently. Missing identity is unknown-outcome with
+   the original retry key. Validated against real server acks via
+   HTTP wiring (dispatch/create-hold/confirm/approve/change/reject
+   plus duplicate replays), not only hand-made fixtures.
+3. **APEX-030/025/027 routing-call accounting** — concurrent same-key
+   dispatch is single-flight in-process per store+account+intake_key
+   (including two DispatchService instances sharing one store): at
+   most one geocode+route sequence, losers reconcile to the same
+   dispatch with no extra provider calls. The routing outcome is
+   durably recorded on the reservation before commit
+   (`recordDispatchRouting`), so interruption after routing/restart
+   resume reuses it without a second provider sequence; reservation/
+   commit atomicity from round 4 is preserved and retested (commit
+   crash leaves no half-created quote, retry completes once).
+   `mapsCallMade`/`mapsCall` are true only on an actual external
+   provider attempt: cache hits report `routing.cacheHit: true` /
+   outcome `cache-hit` (per-stage `*CacheHit`, `externalAttempted`)
+   with mapsCallMade false in result and Make payload; mixed
+   cache/external, validation refusals and no-key refusals
+   (providerAttempted: false) are distinguished. Definite routing
+   failure completes honestly and same-key retry is a duplicate with
+   no re-call.
+
+Files changed: `backend/src/domain/booking-gates.js` (actual slot
+interval, travel-evidence freshness, interval capacity),
+`backend/src/domain/apex-service.js` (gate check on every confirm,
+derived travel evidence, manual-hold evidence snapshot, travel
+evidence stored on quote at dispatch commit, durable routing record),
+`backend/src/domain/dispatch-service.js` (single-flight, cache-aware
+routing log, recorded-routing resume, travel evidence in commit
+plan), `backend/src/integrations/outbox-worker.js` (authorised
+actor + provider proof reconciliation), `backend/src/integrations/
+contracts.js` (cache-hit routing log in Make payload),
+`backend/src/routing/errors.js` + `validation.js` +
+`google-maps-adapter.js` + `eta-service.js` (providerAttempted
+classification), `frontend/api-client.js` (exact ack identity),
+`backend/test/matrix-pr3-round5-regressions.test.js` (new, +11
+tests), `backend/README.md`, `frontend/README.md`,
+`docs/DISPATCH-INTEGRATIONS-CONTRACTS.md`, `CHECKPOINT.md`, this file.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `npm test` — 85/85 pass (unchanged; no core change needed).
+- Backend: `npm test` — 161/161 pass (was 150; +11 round-5
+  regressions).
+- Existing tests updated only where they encoded the old unsafe
+  behaviour, none weakened or deleted: manual-hold confirm setups now
+  seed current settings + recorded fresh travel evidence
+  (auth-persistence, round-2, round-3 hold tests); hand-made ack
+  fixtures now carry the full real server ack shape (round-2/3/4,
+  dispatch-integrations); round-4 reconcile calls now pass actor +
+  proof.
+
+Honest limitations: CI unverified; integration unverified (mocked
+providers/fetch only, no live Google/Make/ServiceM8/Xero); launch
+NOT READY, no release clearance. Single-flight is in-process only:
+two processes sharing one store can both route before either
+commits (durable reservation/commit still yields exactly one
+quote/hold/outbox, and recorded routing is reused on resume, but
+multi-process persistence/single-flight is unverified and needs a
+store-level lease in production persistence). A crash during the
+provider call itself cannot be recorded, so that retry may re-call.
+Reconciliation proof is recorded and auditable but not independently
+verified against a live provider, and the worker trusts its
+server-side caller to have authenticated the actor. Travel evidence
+older than 24h blocks confirm until routing is re-run; there is no
+in-product re-route action for an existing manual quote yet, and no
+approved manual-override criteria exist, so none was invented.
+
+Requested Matrix action: re-verify the three round-5 findings
+against the new PR3 head, including the negative probes. No
+live/Google/integration verification is claimed or requested; CI is
+unverified; launch remains NOT READY; no release clearance is
+claimed.

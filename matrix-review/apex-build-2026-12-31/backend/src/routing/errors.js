@@ -42,6 +42,13 @@ export class RoutingError extends Error {
     this.name = 'RoutingError';
     this.code = code;
     this.retryable = options.retryable ?? false;
+    // Round 5 (APEX-025/027): did this failure involve an actual
+    // external provider attempt? Validation / no-key refusals are
+    // false; provider responses/failures are true. Undefined means
+    // "not classified at the throw site" — the ETA facade classifies
+    // provider-thrown errors. Honest mapsCall accounting reads this.
+    this.providerAttempted =
+      typeof options.providerAttempted === 'boolean' ? options.providerAttempted : undefined;
     if (options.status !== undefined) this.status = options.status;
   }
 }

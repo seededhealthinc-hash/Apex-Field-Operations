@@ -1149,6 +1149,41 @@ export class ApexService {
   }
 
   /**
+   * APEX-030 round 5: durably record the routing outcome on the
+   * reservation BEFORE commit, so an interruption after routing (or a
+   * same-key retry from another instance/after restart) resumes from
+   * the recorded geocode/ETA/routing-log instead of calling the
+   * provider a second time for the same intake. Returns the stored
+   * routing, or null when the identity already completed (the caller
+   * then reconciles to the completed result) — first writer wins, so
+   * a racing writer can never overwrite the recorded evidence.
+   */
+  async recordDispatchRouting(principal, { registryKey, routing } = {}) {
+    const at = this.#nowIso();
+    return this.#store.transact((state) => {
+      state.dispatches ??= {};
+      const existing = state.dispatches[registryKey];
+      if (!existing || existing.accountId !== principal.accountId) {
+        fail(
+          'DISPATCH_RESERVATION_MISSING',
+          'That dispatch was not reserved; submit it again with the same intake_key.',
+          409,
+        );
+      }
+      if (existing.status === 'completed' || existing.result) return null;
+      if (existing.reservation?.routing) {
+        return structuredClone(existing.reservation.routing);
+      }
+      existing.reservation = {
+        ...existing.reservation,
+        routing: structuredClone(routing),
+      };
+      existing.updatedAt = at;
+      return structuredClone(routing);
+    });
+  }
+
+  /**
    * APEX-030 round 4: commit quote + provisional hold + outbox entry
    * + registry completion in ONE serialised store transaction. Two
    * DispatchService instances racing the same intake key therefore
@@ -1183,6 +1218,10 @@ export class ApexService {
         id: existing.quoteId,
         at,
       });
+      // Round 5: recorded travel evidence lives on the quote itself
+      // (set from the plan below), so a later manual/legacy hold for
+      // this quote confirms against the same authoritative evidence
+      // as the dispatch hold — never against no evidence at all.
       const settings = state.settingsByAccount[principal.accountId]?.value ?? null;
       const existingAppointmentStartsAt = Object.values(state.quotes)
         .filter(
@@ -1197,6 +1236,9 @@ export class ApexService {
         settings: settings ? structuredClone(settings) : null,
         existingAppointmentStartsAt,
       });
+      if (plan?.travelEvidence) {
+        record.travelEvidence = structuredClone(plan.travelEvidence);
+      }
       let holdRecord = null;
       if (plan?.hold) {
         const holdId = `hold_${randomUUID()}`;
@@ -1709,13 +1751,28 @@ export class ApexService {
       }
       const id = `hold_${randomUUID()}`;
       const hold = createHold({ id, quoteId: quote.id, slot: input.slot });
+      // Round 5: a manual hold carries the quote's recorded travel
+      // evidence (derived server-side, never client-supplied) so its
+      // confirm is gate-checked exactly like a dispatch hold. When
+      // no evidence exists the snapshot stays null — and confirm
+      // still derives/checks gates and blocks on the missing
+      // evidence; null never means "no gates".
+      const travelEvidence = deriveTravelEvidence(state, principal, quote.id);
       const record = {
         id,
         accountId: principal.accountId,
         createdBy: principal.userId,
         createIdempotencyKey: createKey,
         hold: structuredClone(hold),
-        gateSnapshot: null,
+        gateSnapshot: travelEvidence
+          ? {
+              source: 'manual-derived',
+              sitePostcode: quote.job.sitePostcode ?? null,
+              appointmentTimeZone: quote.job.appointmentTimeZone ?? null,
+              eta: travelEvidence,
+              evaluatedAt: travelEvidence.evaluatedAt ?? null,
+            }
+          : null,
         lastGateCheck: null,
         processedTransitionIds: [],
         version: 1,
@@ -1817,74 +1874,6 @@ export class ApexService {
       let gateCheck = null;
       if (action === 'confirm') {
         const bookedSlot = result.hold.slot;
-        // Round 4 (APEX-019/020/026): a dispatch-created provisional
-        // hold exists because booking gates failed. Ordinary confirm
-        // rechecks CURRENT evidence — today's settings (area/hours/
-        // capacity), the quote's site/customer, the booked slot, and
-        // the recorded travel-time evidence — and blocks with no
-        // outbox entry and the transitionId unconsumed while any
-        // gate still fails. Fixing the evidence (e.g. widening the
-        // service area/hours, offering a later slot travel fits) is
-        // the only route to confirm; there is no override.
-        if (record.gateSnapshot) {
-          const quoteForGates = state.quotes[record.hold.quoteId];
-          const gateResult = evaluateDispatchGates({
-            settings: state.settingsByAccount[principal.accountId]?.value ?? null,
-            appointment: {
-              startsAt: bookedSlot.startsAt,
-              timeZone:
-                record.gateSnapshot.appointmentTimeZone ??
-                quoteForGates?.job.appointmentTimeZone ??
-                'Europe/London',
-            },
-            sitePostcode:
-              quoteForGates?.job.sitePostcode ?? record.gateSnapshot.sitePostcode ?? null,
-            eta: record.gateSnapshot.eta ?? null,
-            existingAppointmentStartsAt: Object.values(state.holds)
-              .filter(
-                (other) =>
-                  other.id !== record.id &&
-                  other.accountId === principal.accountId &&
-                  other.hold.status === 'Confirmed',
-              )
-              .map((other) => other.hold.slot.startsAt),
-            customer: quoteForGates?.customer ?? {},
-            now: this.#now(),
-          });
-          const failedGates = Object.entries(gateResult.gates)
-            .filter(([name, value]) => name !== 'autoConfirmEnabled' && value !== true)
-            .map(([name]) => name);
-          gateCheck = {
-            gates: gateResult.gates,
-            reasons: gateResult.reasons,
-            failedGates,
-            checkedAt: at,
-            travelEvidence: record.gateSnapshot.eta
-              ? {
-                  durationSeconds: record.gateSnapshot.eta.durationSeconds,
-                  provider: record.gateSnapshot.eta.provider ?? null,
-                  evaluatedAt: record.gateSnapshot.evaluatedAt ?? null,
-                }
-              : null,
-          };
-          record.lastGateCheck = structuredClone(gateCheck);
-          if (failedGates.length > 0) {
-            return {
-              blocked: true,
-              code: 'HOLD_GATE_FAILED',
-              reason:
-                'This booking cannot be confirmed yet: ' +
-                gateResult.reasons.join(' ') +
-                ' Nothing was sent.',
-              issues: gateResult.reasons.map((message) => ({
-                code: 'BOOKING_GATE_FAILED',
-                message,
-              })),
-              gateCheck,
-              hold: holdDetail(record),
-            };
-          }
-        }
         const others = Object.values(state.holds).filter(
           (other) => other.id !== record.id && other.accountId === principal.accountId,
         );
@@ -1921,6 +1910,84 @@ export class ApexService {
             reason:
               'This quote was rejected, so its booking cannot be confirmed. ' +
               'Start a new quote instead; nothing was sent.',
+            hold: holdDetail(record),
+          };
+        }
+        // Rounds 4-5 (APEX-019/020/026): EVERY confirm path is
+        // gate-checked — dispatch holds, manual holds, alternative
+        // slots and legacy holds with no gate snapshot alike. "No
+        // snapshot" never means "no gates": evidence is derived from
+        // current settings, the quote's site/customer and the
+        // recorded travel evidence for the quote; missing/stale
+        // travel evidence blocks. The ACTUAL booked interval
+        // (startsAt..endsAt) is checked against working hours, not
+        // the configured nominal slot duration. Blocked: no outbox
+        // entry, transitionId unconsumed, reasons returned. Fixing
+        // the evidence (widening area/hours, a slot travel fits,
+        // fresh routing) is the only route to confirm; there is no
+        // override flag. Capacity is enforced by the specific
+        // slot-conflict/daily-limit guards below (actual intervals),
+        // so it is reported in gateCheck but not double-blocked here.
+        const travelEvidence = deriveTravelEvidence(
+          state,
+          principal,
+          record.hold.quoteId,
+          record,
+        );
+        const gateResult = evaluateDispatchGates({
+          settings: state.settingsByAccount[principal.accountId]?.value ?? null,
+          appointment: {
+            startsAt: bookedSlot.startsAt,
+            endsAt: bookedSlot.endsAt,
+            timeZone:
+              record.gateSnapshot?.appointmentTimeZone ??
+              quoteRecord?.job.appointmentTimeZone ??
+              'Europe/London',
+          },
+          sitePostcode:
+            quoteRecord?.job.sitePostcode ?? record.gateSnapshot?.sitePostcode ?? null,
+          eta: travelEvidence,
+          existingAppointmentIntervals: others
+            .filter((other) => other.hold.status === 'Confirmed')
+            .map((other) => other.hold.slot),
+          customer: quoteRecord?.customer ?? {},
+          now: this.#now(),
+        });
+        const failedGates = Object.entries(gateResult.gates)
+          .filter(
+            ([name, value]) =>
+              name !== 'autoConfirmEnabled' &&
+              name !== 'capacityAvailable' &&
+              value !== true,
+          )
+          .map(([name]) => name);
+        gateCheck = {
+          gates: gateResult.gates,
+          reasons: gateResult.reasons,
+          failedGates,
+          checkedAt: at,
+          travelEvidence: travelEvidence
+            ? {
+                durationSeconds: travelEvidence.durationSeconds,
+                provider: travelEvidence.provider ?? null,
+                evaluatedAt: travelEvidence.evaluatedAt ?? null,
+              }
+            : null,
+        };
+        record.lastGateCheck = structuredClone(gateCheck);
+        if (failedGates.length > 0) {
+          return {
+            blocked: true,
+            code: 'HOLD_GATE_FAILED',
+            reason:
+              'This booking cannot be confirmed yet: ' +
+              gateResult.reasons.join(' ') +
+              ' Nothing was sent.',
+            issues: gateResult.reasons.map((message) => ({
+              code: 'BOOKING_GATE_FAILED',
+              message,
+            })),
+            gateCheck,
             hold: holdDetail(record),
           };
         }
@@ -2186,6 +2253,62 @@ function quoteDetail(record, principal = null) {
       history: structuredClone(record.decisionState.history),
     },
   };
+}
+
+/**
+ * Round 5 (APEX-019/020/026): authoritative travel evidence for a
+ * quote, wherever it was recorded — the hold's own dispatch gate
+ * snapshot, the quote's recorded travel evidence, a sibling hold's
+ * snapshot for the same quote, or the completed dispatch registry
+ * result for the quote (legacy records). Newest timestamp wins.
+ * Returns null when nothing was ever recorded: confirm then blocks
+ * on missing evidence instead of treating "no snapshot" as "no
+ * gates". Client input can never supply this (forbidden fields).
+ */
+function deriveTravelEvidence(state, principal, quoteId, ownRecord = null) {
+  const candidates = [];
+  const push = (eta, evaluatedAt) => {
+    if (eta && Number.isFinite(eta.durationSeconds)) {
+      candidates.push({
+        provider: eta.provider ?? null,
+        durationSeconds: eta.durationSeconds,
+        departureTime: eta.departureTime ?? null,
+        estimatedArrivalTime: eta.estimatedArrivalTime ?? null,
+        evaluatedAt: eta.evaluatedAt ?? evaluatedAt ?? eta.departureTime ?? null,
+      });
+    }
+  };
+  if (ownRecord?.gateSnapshot?.eta) {
+    push(ownRecord.gateSnapshot.eta, ownRecord.gateSnapshot.evaluatedAt);
+  }
+  const quoteRecord = state.quotes[quoteId];
+  if (quoteRecord?.travelEvidence) {
+    push(quoteRecord.travelEvidence, quoteRecord.travelEvidence.evaluatedAt);
+  }
+  for (const other of Object.values(state.holds)) {
+    if (
+      other.accountId === principal.accountId &&
+      other.hold?.quoteId === quoteId &&
+      other.gateSnapshot?.eta
+    ) {
+      push(other.gateSnapshot.eta, other.gateSnapshot.evaluatedAt);
+    }
+  }
+  for (const entry of Object.values(state.dispatches ?? {})) {
+    if (
+      entry.accountId === principal.accountId &&
+      entry.result?.quote?.id === quoteId &&
+      entry.result?.eta
+    ) {
+      push(entry.result.eta, entry.completedAt ?? entry.updatedAt ?? null);
+    }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort(
+    (a, b) =>
+      (Date.parse(b.evaluatedAt ?? '') || 0) - (Date.parse(a.evaluatedAt ?? '') || 0),
+  );
+  return candidates[0];
 }
 
 function holdDetail(record) {

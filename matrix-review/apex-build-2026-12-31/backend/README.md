@@ -244,3 +244,59 @@ uncertain delivery (only explicit definite failure retries),
 interrupted `sending` recovers to unconfirmed, and reconciliation
 is explicit/durable. See
 `../docs/DISPATCH-INTEGRATIONS-CONTRACTS.md`.
+
+## Round 5 hardening (31 Dec 2026, Matrix PR3 comment 8264261322)
+
+- Booking gates on EVERY confirm path (APEX-019/020/026): dispatch,
+  manual, alternative-slot and legacy holds (no gate snapshot) are
+  all gate-checked at confirm against current settings, the quote's
+  site/customer and the recorded travel evidence for the quote
+  (stored on the quote at dispatch commit; sibling-hold/registry
+  evidence derived for legacy records). No snapshot never means no
+  gates. The ACTUAL slot interval (startsAt..endsAt) is checked
+  against working hours, not the nominal slot duration. Missing or
+  stale (>24h, future-dated, or untimestamped) travel evidence
+  blocks. Blocked confirm: `HOLD_GATE_FAILED` with reasons, no
+  outbox entry, transitionId unconsumed; fixing the evidence
+  (widening area/hours, a slot that fits, fresh routing) then
+  confirms with the same key. No client gate-override flag exists.
+- Reconciliation integrity (APEX-018): `OutboxWorker.reconcile`
+  requires an identified, authorised actor
+  (`{ actor: { id, role: 'owner'|'operator'|'system', accountId } }`,
+  owner/operator checked against the entry's account) AND auditable
+  provider evidence (`{ proof: { source, reference, checkedAt? } }`)
+  for every outcome, including proved-not-delivered requeue.
+  Absent/unauthorised actor or absent/contradictory proof is refused
+  and changes nothing. Actor + proof are recorded durably
+  (`reconciliation` + `reconciliations` history). Only `unconfirmed`
+  entries reconcile (while `sending`, after delivered/failed, or
+  twice = 409). Requeue reuses the same idempotency key, so a
+  late-landing original cannot duplicate the provider effect. The
+  worker is a server-side boundary: callers must authenticate the
+  actor before calling; proof is recorded, not independently
+  verified against a live provider (no live integration in slice).
+- Acknowledgement identity (APEX-018): frontend decision acks must
+  carry exact quoteId + decisionType + decisionId and an embedded
+  quote (same id/status/version) whose recorded decision history
+  contains that decisionId with that action; hold acks must carry
+  exact action + hold quoteId/slot/history; dispatch acks must carry
+  a routing log agreeing with `mapsCallMade` and any hold must
+  belong to the dispatched quote; create-hold acks must match the
+  requested quote/slot. Missing identity = unknown-outcome with the
+  original retry key, never success.
+- Routing-call accounting (APEX-030/025/027): concurrent same-key
+  dispatch is single-flight in-process per store+account+intake_key
+  (including two DispatchService instances sharing one store): at
+  most one geocode+route sequence, losers reconcile to the same
+  dispatch. The routing outcome is durably recorded on the
+  reservation before commit, so interruption/restart resume reuses
+  it without a second provider sequence. `mapsCallMade`/`mapsCall`
+  are true only on an actual external provider attempt; cache hits
+  report `routing.cacheHit: true` / outcome `cache-hit` with
+  `mapsCallMade: false`, and validation/no-key refusals report
+  attempted false with the reason code. Limitation: single-flight
+  does not span processes — two processes sharing one store can
+  both route before either commits (durable reservation/commit
+  still yields one quote/hold/outbox; a crash during the provider
+  call itself may re-call on retry). Multi-process single-flight
+  needs a store-level lease in production persistence.
