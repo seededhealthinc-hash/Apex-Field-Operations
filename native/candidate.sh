@@ -40,19 +40,21 @@ case "$1" in
       /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$plist"
       /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.apexfieldoperations.app string $PROFILE_NAME" "$plist"
       xcodebuild -exportArchive -archivePath "$out/App.xcarchive" -exportOptionsPlist "$plist" -exportPath "$out/export"
-      shasum -a 256 "$out"/export/*.ipa > "$out/SHA256"
-      exit
+      shopt -s nullglob
+      exports=("$out"/export/*.ipa)
+      [[ ${#exports[@]} == 1 ]] || { echo "Expected exactly one IPA" >&2; exit 1; }
+      artifact=${exports[0]#"$out"/}
+    else
+      artifact=App.zip
+      ditto -c -k --keepParent "$out/App.xcarchive" "$out/App.zip"
     fi
-    artifact=App.zip
-    app="$out/App.xcarchive/Products/Applications/App.app"
-    test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.apexfieldoperations.app
-    test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 2.9.0
-    plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist"
-    shasum -a 256 "$app/App"
-    ditto -c -k --keepParent "$out/App.xcarchive" "$out/App.zip"
     ;;
 esac
 python3 verify.py "$out/$artifact"
+if [[ "$artifact" == *.ipa ]]; then
+  ditto -x -k "$out/$artifact" "$out/inspect"
+  codesign --verify --deep --strict "$out/inspect/Payload/App.app"
+fi
 cd "$out"
 test -f "$artifact"
 test -s REVISION

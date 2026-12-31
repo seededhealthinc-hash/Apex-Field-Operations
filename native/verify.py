@@ -2,6 +2,7 @@
 from pathlib import Path
 from zipfile import ZipFile
 from xml.etree import ElementTree
+import os
 import plistlib
 import sys
 
@@ -10,14 +11,24 @@ def check(condition, label):
         raise ValueError(label)
 
 def verify(artifact):
-    ios = artifact.suffix == '.zip'
-    root = 'App.xcarchive/Products/Applications/App.app/' if ios else 'base/assets/'
+    roots = {
+        '.zip': 'App.xcarchive/Products/Applications/App.app/',
+        '.ipa': 'Payload/App.app/',
+        '.aab': 'base/assets/',
+    }
+    root = roots[artifact.suffix]
+    ios = artifact.suffix != '.aab'
     prefix = root + 'public/'
     expected = {p.relative_to('app').as_posix(): p.read_bytes()
                 for p in Path('app').rglob('*') if p.is_file()}
     for stub in ['cordova.js', 'cordova_plugins.js']:
         expected[stub] = b''
     with ZipFile(artifact) as archive:
+        if artifact.suffix == '.ipa':
+            apps = {n.split('/')[1] for n in archive.namelist()
+                    if n.startswith('Payload/') and n.split('/')[1].endswith('.app')}
+            check(apps == {'App.app'}, 'Unexpected IPA app')
+            check(archive.namelist().count(root + 'Info.plist') == 1, 'IPA plist count')
         files = [n[len(prefix):] for n in archive.namelist()
                  if n.startswith(prefix) and not n.endswith('/')]
         check(sorted(files) == sorted(expected), 'Unexpected or missing web files')
@@ -28,6 +39,9 @@ def verify(artifact):
             info = plistlib.loads(archive.read(root + 'Info.plist'))
             for key in ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']:
                 check(info.get(key, '').strip(), key)
+            if artifact.suffix == '.ipa':
+                build = os.environ.get('BUILD_NUMBER')
+                check(build and info.get('CFBundleVersion') == build, 'IPA build number')
             app_id = info['CFBundleIdentifier']
             version = info['CFBundleShortVersionString']
         else:
