@@ -300,3 +300,67 @@ is explicit/durable. See
   still yields one quote/hold/outbox; a crash during the provider
   call itself may re-call on retry). Multi-process single-flight
   needs a store-level lease in production persistence.
+
+## Round 6 hardening (31 Dec 2026, Matrix PR3 comment 8265754053)
+
+Supersedes the round-5 reconciliation paragraph above.
+
+- Contradictory hold replay (APEX-018/019): a transitionId is bound
+  durably (`processedTransitions`, same transaction) to the exact
+  action + requested alternative slot + effect it applied, and hold
+  history entries carry the transitionId. Reusing the id for a
+  different decision (confirm then cancel, a different alternative
+  slot, an added slot payload) is `TRANSITION_ID_CONFLICT` (409) —
+  never a successful duplicate acknowledgement for an action that
+  did not happen; hold/history/outbox are untouched and no extra
+  message is enqueued. Exact replays (same slot by instant, any ISO
+  format) still reconcile as duplicate with the original send and
+  an `originalTransition` binding. Legacy records derive the
+  binding from the transition's outbox entry; unverifiable reuse
+  fails closed. Quote decisionIds are bound to their decision type
+  the same way (`DECISION_ID_CONFLICT`). Frontend duplicate hold
+  acks are validated against history + binding + effect: a
+  "duplicate cancel" whose hold is still Confirmed is
+  unknown-outcome, never success.
+- Travel-gap gate (APEX-019/020/026): the travel gate now enforces
+  neighbouring-slot feasibility, not just now+ETA. With the
+  configured operative count, fewer than that many non-overlapping
+  neighbouring bookings may end/start closer than travel duration +
+  buffer to the candidate slot (previous and next sides separately;
+  overlapping bookings remain the capacity/slot-conflict guards'
+  job). One operative with adjacent confirmed jobs (zero gap) is
+  blocked whenever travel+buffer is nonzero; a gap exactly equal to
+  travel+buffer passes. Blocked confirm: `HOLD_GATE_FAILED` with an
+  actionable reason naming the neighbour, gap and required minutes,
+  no outbox entry, transitionId unconsumed. `gateCheck.travelDetail`
+  records required gap, operative count and too-close counts. The
+  recorded fresh travel duration is the route evidence for the
+  separation; no per-neighbour re-route exists yet and there is no
+  client override.
+- Reconciliation authorisation/proof (APEX-018): a self-declared
+  actor (including role `system`) and an arbitrary source/reference
+  are NOT authorisation or provider proof and never requeue an
+  uncertain delivery. `OutboxWorker.reconcile` requires a
+  short-lived (10 min), single-use capability signed by a
+  server-side `ReconciliationAuthority` (secret >= 32 bytes, server
+  secret storage only; no HTTP route exists). A capability is
+  issued only for an actor derived from an authenticated principal
+  (owner/operative) or account-bound internal system identity of
+  the entry's own account, only with entry-bound proof (entryId +
+  idempotencyKey, outcome-specific definite assertion — requeue
+  requires `assertedOutcome: 'not-delivered'` from a provider
+  source — and a `checkedAt` within 15 minutes and after the
+  attempt), and only after the authority's injected
+  `providerVerifier` confirms that proof against the provider.
+  Forged/tampered/expired/wrong-entry/wrong-outcome capabilities,
+  stale/wrong-entry/weak proof, unauthorised actors and
+  actor/proof mismatches are all refused with state unchanged.
+  Without an authority/verifier configured, reconciliation is
+  unavailable and entries stay `unconfirmed`. Actor/proof recorded
+  come from the verified capability claims. Requeue reuses the
+  same idempotency key. Internal-only: no live provider verifier or
+  live delivery has been verified, so this is NOT release
+  clearance; a provider that contradicts its own definite
+  non-delivery proof on a non-deduping transport could still
+  duplicate an effect, which is why definite proof + provider
+  idempotency are both required before release.

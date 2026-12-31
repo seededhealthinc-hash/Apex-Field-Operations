@@ -18,6 +18,19 @@
  * TRAVEL_EVIDENCE_MAX_AGE_MS is stale and fails closed (re-route to
  * refresh it). Missing evidence is never treated as a pass, on any
  * confirm path.
+ *
+ * Round 6 (APEX-019/020/026): the travel gate enforces NEIGHBOURING
+ * slot feasibility, not just "now + ETA fits before the start". A
+ * candidate slot needs an operative who can actually get there: for
+ * the configured operative count, fewer than that many existing
+ * bookings may end too close before the candidate starts (gap <
+ * travel duration + buffer), and fewer than that many may start too
+ * close after the candidate ends. One operative with an adjacent
+ * confirmed job ending exactly when the next starts (zero gap) fails
+ * whenever travel + buffer is nonzero, however far in the future the
+ * pair sits. A gap exactly equal to travel + buffer passes. The
+ * recorded (fresh) travel duration is the route evidence for the
+ * separation; there is no client override.
  */
 
 export const TRAVEL_EVIDENCE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -91,9 +104,10 @@ export function evaluateDispatchGates({
   if (!gates.customerContactPresent) {
     reasons.push('No customer email or phone: add contact details before this can be confirmed or sent.');
   }
+  let travelDetail = null;
   if (!settings) {
     reasons.push('No settings saved yet: set your service area, hours and capacity in Settings so Apex can check this job.');
-    return { gates, reasons };
+    return { gates, reasons, travelDetail };
   }
 
   const outward = outwardOf(sitePostcode);
@@ -208,15 +222,98 @@ export function evaluateDispatchGates({
           'Re-run dispatch/routing for this job to record fresh travel time before confirming.',
       );
     } else {
-      const bufferMs = (schedule.bufferMinutes ?? 0) * 60_000;
-      gates.travelFeasible = nowMs + eta.durationSeconds * 1000 + bufferMs <= startMs;
-      if (!gates.travelFeasible) {
+      const bufferMinutes = schedule.bufferMinutes ?? 0;
+      const bufferMs = bufferMinutes * 60_000;
+      const travelMs = eta.durationSeconds * 1000;
+      const requiredGapMs = travelMs + bufferMs;
+      const operatives =
+        Number.isInteger(capacity.maxConcurrentJobs) && capacity.maxConcurrentJobs >= 1
+          ? capacity.maxConcurrentJobs
+          : Number.isInteger(capacity.maxOperatives) && capacity.maxOperatives >= 1
+            ? capacity.maxOperatives
+            : 1;
+      // Round 6: neighbouring-slot feasibility. Existing intervals
+      // (confirmed bookings at confirm time; known appointments at
+      // dispatch) occupy operatives. A previous booking ending less
+      // than travel+buffer before this slot starts leaves that
+      // operative unable to reach this job in time; a next booking
+      // starting less than travel+buffer after this slot ends leaves
+      // that operative unable to reach the next job. The candidate
+      // needs at least one operative clear on each side, so the
+      // count of too-close neighbours on a side must be strictly
+      // less than the operative count. Gap == required passes.
+      // Overlapping bookings are left to the capacity/slot-conflict
+      // guards, which enforce the same operative count.
+      const withEnds = intervals.map((interval) => ({
+        startMs: interval.startMs,
+        endMs: Number.isFinite(interval.endMs)
+          ? interval.endMs
+          : interval.startMs + slotMinutes * 60_000,
+      }));
+      // Non-overlapping neighbours only: overlapping bookings are
+      // the capacity/slot-conflict guards' job (they already enforce
+      // the operative count), and counting them here would mask
+      // those specific blocks with a nonsensical travel message.
+      const tooCloseBefore = withEnds
+        .filter(
+          (interval) =>
+            interval.endMs <= startMs && startMs - interval.endMs < requiredGapMs,
+        )
+        .sort((a, b) => b.endMs - a.endMs);
+      const tooCloseAfter = withEnds
+        .filter(
+          (interval) =>
+            interval.startMs >= thisEndMs && interval.startMs - thisEndMs < requiredGapMs,
+        )
+        .sort((a, b) => a.startMs - b.startMs);
+      const travelMinutes = Math.round(eta.durationSeconds / 60);
+      const requiredMinutes = Math.ceil(requiredGapMs / 60_000);
+      travelDetail = {
+        durationSeconds: eta.durationSeconds,
+        bufferMinutes,
+        requiredGapMinutes: requiredMinutes,
+        operatives,
+        tooCloseBefore: tooCloseBefore.length,
+        tooCloseAfter: tooCloseAfter.length,
+      };
+      const reachableFromNow = nowMs + travelMs + bufferMs <= startMs;
+      gates.travelFeasible =
+        reachableFromNow &&
+        tooCloseBefore.length < operatives &&
+        tooCloseAfter.length < operatives;
+      if (!reachableFromNow) {
         reasons.push('Travel time plus your buffer does not fit before that appointment time.');
+      }
+      if (tooCloseBefore.length >= operatives) {
+        const previous = tooCloseBefore[0];
+        const gapMinutes = Math.floor((startMs - previous.endMs) / 60_000);
+        reasons.push(
+          `Not enough travel gap before this job: the previous booked job ends ` +
+            `${new Date(previous.endMs).toISOString()} and this job starts ` +
+            `${new Date(startMs).toISOString()} (${gapMinutes} minute(s) apart), but ` +
+            `travel (${travelMinutes} min) plus your buffer (${bufferMinutes} min) ` +
+            `needs ${requiredMinutes} minutes with ${operatives} operative(s). ` +
+            'Move this job later, move or cancel the previous job, or add an ' +
+            'operative in Settings; nothing was sent.',
+        );
+      }
+      if (tooCloseAfter.length >= operatives) {
+        const next = tooCloseAfter[0];
+        const gapMinutes = Math.floor((next.startMs - thisEndMs) / 60_000);
+        reasons.push(
+          `Not enough travel gap after this job: this job ends ` +
+            `${new Date(thisEndMs).toISOString()} and the next booked job starts ` +
+            `${new Date(next.startMs).toISOString()} (${gapMinutes} minute(s) apart), but ` +
+            `travel (${travelMinutes} min) plus your buffer (${bufferMinutes} min) ` +
+            `needs ${requiredMinutes} minutes with ${operatives} operative(s). ` +
+            'Move this job earlier, move or cancel the next job, or add an ' +
+            'operative in Settings; nothing was sent.',
+        );
       }
     }
   } else {
     reasons.push('No travel time proven yet (no origin/route), so the travel gap cannot be checked.');
   }
 
-  return { gates, reasons };
+  return { gates, reasons, travelDetail };
 }

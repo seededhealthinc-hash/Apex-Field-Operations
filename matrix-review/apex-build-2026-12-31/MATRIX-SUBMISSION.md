@@ -525,3 +525,150 @@ against the new PR3 head, including the negative probes. No
 live/Google/integration verification is claimed or requested; CI is
 unverified; launch remains NOT READY; no release clearance is
 claimed.
+
+## Round 6 — FAILED verdict at head 03cda62, comment 8265754053 (Builder remediation, local)
+
+Date: 31 Dec 2026. Local correction only for PR3 retest on branch
+`matrix-review-head-20261231`: not pushed, merged, deployed or
+published by this remediation; parent verifies/pushes and posts the
+retest request. No spend, no live/integration claims, CI
+unverified, integration unverified. Launch remains NOT READY and
+this tree is NOT release-ready and carries no release clearance
+(APEX-045 wiring, Maps billing/key founder approval, native
+builds/real-device tests, full cross-platform Matrix gate, founder
+publish/spend/live decisions — see `CHECKPOINT.md`). Builder does
+not clear its own fixes — submitted for independent GPT Matrix
+re-verification. Mocked/synthetic only; Pending Review default, no
+invented variable price, approve-only customer send, Levy & Loom
+only payment route, no client gate-override flag (all unchanged).
+Each finding was first reproduced with a local probe (contradictory
+confirm→cancel replay returned a successful duplicate `cancel` ack
+with the hold still Confirmed and the original confirm outbox id;
+adjacent zero-gap jobs confirmed for one operative despite
+15-minute buffer + 31-minute travel; self-declared
+`{ actor: { role: 'system' }, proof: { source: 'x', reference: 'y' } }`
+requeued an uncertain delivery), then fixed and re-probed clean
+(all three now refuse: `TRANSITION_ID_CONFLICT`,
+`HOLD_GATE_FAILED` travel-gap, `RECONCILIATION_NOT_CONFIGURED` /
+capability required).
+
+Findings addressed:
+
+1. **APEX-018/019 contradictory hold replay** — a transitionId is
+   now bound durably (`processedTransitions`, written in the
+   applying transaction) to the exact action, requested alternative
+   slot and effect it applied; core hold history entries carry the
+   transitionId. Reusing the id for a different decision (confirm↔
+   cancel, alternative→confirm/cancel, alternative with a different
+   slot, confirm with an added slot payload) returns
+   `TRANSITION_ID_CONFLICT` (409, definite — not unknown outcome)
+   with hold/history/outbox untouched and no extra message. Exact
+   replays (same slot by instant, any ISO format) still reconcile
+   as duplicate with the original send plus an `originalTransition`
+   binding. Legacy records derive the binding from the transition's
+   outbox entry kind; unverifiable reuse fails closed. Quote
+   decisionIds are bound to their decision type the same way
+   (`DECISION_ID_CONFLICT`). Frontend duplicate hold acks are
+   validated against recorded history + binding + effect: the
+   round-6 contradictory ack shape (duplicate cancel, hold
+   Confirmed, confirm-only history) and binding/effect mismatches
+   are unknown-outcome with the original transitionId, never
+   success; consistent duplicate acks still validate, including
+   through real HTTP handler + client.
+2. **APEX-019/020/026 travel-gap gate** — the gate now enforces
+   actual neighbouring-slot feasibility in
+   `backend/src/domain/booking-gates.js`, shared by dispatch and
+   confirm. With the configured operative count, fewer than that
+   many non-overlapping neighbouring bookings may end/start closer
+   than travel duration + buffer to the candidate slot (previous
+   and next sides separately; overlapping bookings remain the
+   capacity/slot-conflict guards' job, preserving
+   `HOLD_SLOT_CONFLICT`). One operative, adjacent confirmed jobs,
+   zero gap, 15-minute buffer, fresh 31-minute travel: dispatch
+   gate `travelFeasible: false` and confirm blocked
+   `HOLD_GATE_FAILED` with an actionable reason (neighbour times,
+   actual gap, required 46 minutes, how to fix), no outbox entry,
+   transitionId unconsumed — cancelling the neighbour then confirms
+   with the same key. Boundary tested both sides (45-minute gap
+   blocks, exactly 46 passes), reordered slots (later job confirmed
+   first, next-neighbour side), alternative-slot confirm, two
+   operatives (one adjacent neighbour passes, two block).
+   `gateCheck.travelDetail` records required gap/operatives/
+   too-close counts. The recorded fresh travel duration is the
+   current route evidence for the separation; there is no
+   per-neighbour re-route action yet and no override.
+3. **APEX-018 reconciliation authorisation/proof (partial →
+   internal-only enforcement)** — a self-declared system actor and
+   arbitrary nonempty source/reference no longer reconcile
+   anything. `OutboxWorker.reconcile` requires a short-lived
+   (10-minute), single-use capability signed (HMAC) by a
+   server-side `ReconciliationAuthority` (secret ≥32 bytes, server
+   secret storage only, no HTTP route). Issuance requires: an
+   actor derived from an authenticated principal (owner/operative)
+   or account-bound internal system identity of the entry's own
+   account (cross-account system refused); entry-bound proof
+   (entryId + idempotencyKey matching the stored entry,
+   outcome-specific definite assertion — requeue requires
+   `assertedOutcome: 'not-delivered'` from a provider source,
+   customer confirmation cannot support requeue — and `checkedAt`
+   within 15 minutes, not future, and after the delivery attempt);
+   and confirmation by the authority's injected `providerVerifier`
+   against the provider. No verifier configured ⇒ issuance refused;
+   no authority configured on the worker ⇒ reconciliation
+   unavailable, entry stays `unconfirmed`. Forged/tampered/
+   expired/wrong-entry/wrong-outcome capabilities, stale/
+   wrong-entry/weak proof, unauthorised actors and supplied
+   actor/proof mismatches are refused with state unchanged; actor
+   and proof recorded come from verified capability claims only.
+   Tested: exact round-6 probe shape refused; verifier
+   false/throw/absent refused; definite-proof requeue on a
+   non-deduping transport delivers exactly once with the same
+   idempotency key; when the original actually landed (provider
+   records contain the key) the verifier refuses issuance, so no
+   second attempt and no duplicate effect. **Still internal-only,
+   NOT release clearance:** no live provider verifier or live
+   delivery has been verified; a provider contradicting its own
+   definite non-delivery proof on a non-deduping transport could
+   still duplicate an effect, so definite proof plus provider-side
+   idempotency must both be proven live before release.
+
+Files changed: `backend/src/domain/apex-service.js` (transition/
+decision replay binding, gateCheck travelDetail),
+`backend/src/domain/booking-gates.js` (neighbouring-slot travel
+feasibility), `backend/src/integrations/outbox-worker.js`
+(`ReconciliationAuthority`, capability-verified reconcile),
+`backend/src/index.js` (exports), `core/src/holds.js` (history
+transitionId), `frontend/api-client.js` (duplicate hold ack
+history/binding/effect validation),
+`backend/test/matrix-pr3-round6-regressions.test.js` (new, +11
+tests), `core/test/matrix-pr3-round6-regressions.test.js` (new, +2
+tests), `backend/README.md`, `frontend/README.md`,
+`docs/DISPATCH-INTEGRATIONS-CONTRACTS.md`, `CHECKPOINT.md`, this
+file. Existing tests updated only where they encoded the old
+unsafe reconciliation behaviour (round-4/5 reconcile calls now use
+capability issuance with a mocked provider verifier); none weakened
+or deleted.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `npm test` — 87/87 pass (was 85; +2 round-6).
+- Backend: `npm test` — 172/172 pass (was 161; +11 round-6).
+
+Honest limitations / still unverified: CI unverified; integration
+unverified (mocked providers/fetch/transport only, no live
+Google/Make/ServiceM8/Xero, no live delivery); launch NOT READY,
+no release clearance. Reconciliation has no live provider verifier
+wired and no HTTP route — internal-only until authenticated
+role/capability issuance is connected to a real provider status
+check and live definite-non-delivery evidence is proven. Travel
+separation uses the recorded fresh travel duration as route
+evidence; per-neighbour re-routing (route from the actual previous
+site) is not implemented. Single-flight remains in-process only
+(round-5 limitation unchanged).
+
+Requested Matrix action: re-verify the three round-6 findings
+against the new PR3 head, including the contradictory-replay,
+adjacent-slot and forged-reconciliation probes. No
+live/Google/integration verification is claimed or requested; CI is
+unverified; launch remains NOT READY; no release clearance is
+claimed.

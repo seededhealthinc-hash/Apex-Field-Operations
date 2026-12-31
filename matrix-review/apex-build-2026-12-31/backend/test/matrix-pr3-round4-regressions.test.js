@@ -10,6 +10,7 @@ import {
   MemoryStore,
   MockRoutingProvider,
   OutboxWorker,
+  ReconciliationAuthority,
   createApexApplication,
   createApexHttpHandler,
   createEtaService,
@@ -81,6 +82,30 @@ function dispatchInput(overrides = {}) {
     lines: [{ description: 'Labour', quantity: 1, ratePence: 5000 }],
     ...overrides,
   };
+}
+
+// Round 6 (APEX-018): reconciliation requires a signed capability
+// issued after provider verification; self-declared actor/proof no
+// longer suffices. Test-only secret + mocked verifier.
+const RECON_SECRET = 'test-only-reconciliation-secret-0123456789';
+function reconAuthority(verifier = async () => true) {
+  return new ReconciliationAuthority({
+    secret: RECON_SECRET,
+    providerVerifier: verifier,
+    now: () => NOW,
+  });
+}
+async function reconcileWithCapability(worker, authority, store, entryId, { outcome, actor, proof, reason }) {
+  const entry = store.read().outbox[entryId];
+  const fullProof = {
+    assertedOutcome: outcome === 'pending' ? 'not-delivered' : outcome,
+    entryId,
+    idempotencyKey: entry.dedupeKey,
+    checkedAt: NOW.toISOString(),
+    ...proof,
+  };
+  const capability = await authority.issueCapability({ actor, entry, outcome, proof: fullProof });
+  return worker.reconcile(entryId, { outcome, reason, actor, proof: fullProof, capability });
 }
 
 const counts = (store) => ({
@@ -468,7 +493,10 @@ test('R4-018: generic connection loss is unconfirmed (never auto-retried); recon
       return { outcome: 'delivered' };
     },
   };
-  const worker = new OutboxWorker({ store, transport, now: () => NOW, baseBackoffMs: 1 });
+  const authority = reconAuthority();
+  const worker = new OutboxWorker({
+    store, transport, now: () => NOW, baseBackoffMs: 1, reconciliationAuthority: authority,
+  });
   assert.equal((await worker.runOnce())[0].outcome, 'unconfirmed');
   assert.equal((await worker.runOnce()).length, 0, 'uncertain delivery is not auto-retried');
   assert.equal(deliveries, 1);
@@ -477,7 +505,7 @@ test('R4-018: generic connection loss is unconfirmed (never auto-retried); recon
   assert.equal(entry.reconciliationRequired, true);
 
   // Proved not delivered -> back to pending, retry with SAME key.
-  const reconciled = await worker.reconcile(entryId, {
+  const reconciled = await reconcileWithCapability(worker, authority, store, entryId, {
     outcome: 'pending', reason: 'Provider log shows no delivery',
     actor: { id: 'owner-1', role: 'owner', accountId: principal.accountId },
     proof: { source: 'provider-log', reference: 'prov-check-r4-1' },
@@ -538,16 +566,18 @@ test('R4-018: interrupted sending recovers to unconfirmed without duplicate deli
     entry.lastAttemptAt = entry.sendingSince;
   });
   let deliveries = 0;
+  const authority = reconAuthority();
   const worker = new OutboxWorker({
     store,
     transport: { async deliver() { deliveries += 1; return { outcome: 'delivered' }; } },
     now: () => NOW,
+    reconciliationAuthority: authority,
   });
   assert.deepEqual(await worker.recoverInterruptedSending(), [entryId]);
   assert.equal(store.read().outbox[entryId].status, 'unconfirmed');
   assert.equal((await worker.runOnce()).length, 0, 'recovered entry is not re-delivered');
   assert.equal(deliveries, 0);
-  const reconciled = await worker.reconcile(entryId, {
+  const reconciled = await reconcileWithCapability(worker, authority, store, entryId, {
     outcome: 'delivered', reason: 'Customer confirmed receipt',
     actor: { id: 'owner-1', role: 'owner', accountId: principal.accountId },
     proof: { source: 'customer-confirmation', reference: 'cust-confirm-r4-1' },

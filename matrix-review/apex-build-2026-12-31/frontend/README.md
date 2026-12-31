@@ -41,3 +41,13 @@ match the requested action/quote/slot/routing log. An ack lacking
 identity is unknown-outcome carrying the original retry key, never
 success. Real server acks and duplicate replays validate through
 the HTTP wiring tests.
+
+Round 6 (APEX-018/019): duplicate hold acks are validated against
+the recorded history, the server `originalTransition` binding
+(transitionId + action + requested alternative slot) and the
+original customer-send effect. A contradictory duplicate (e.g.
+"duplicate cancel" while the hold is still Confirmed with only a
+confirm in history) is unknown-outcome with the original
+transitionId, never success. The server refuses contradictory
+transitionId reuse with `TRANSITION_ID_CONFLICT` (409, definite —
+not unknown outcome).

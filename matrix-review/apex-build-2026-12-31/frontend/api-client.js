@@ -207,23 +207,104 @@ function validHoldAck(payload, { holdId, action, transitionId, alternativeSlot }
     cancel: 'Cancelled',
   }[action];
   if (expectedStatus === undefined) return false;
+  // Round 6 (APEX-018/019): history is required on every hold ack,
+  // and the hold's current status must agree with its last recorded
+  // transition. A "duplicate cancel" ack whose hold is still
+  // Confirmed with only a confirm in history is contradictory and
+  // must never be accepted as success.
+  if (!Array.isArray(payload.hold.history)) return false;
+  const history = payload.hold.history;
+  if (history.length > 0) {
+    const last = history[history.length - 1];
+    if (!isPlainObject(last)) return false;
+    if (last.toStatus !== undefined && last.toStatus !== payload.hold.status) {
+      return false;
+    }
+  }
+  const slotMatches = (slot, expected) =>
+    validSlotShape(slot) &&
+    validSlotShape(expected) &&
+    Date.parse(slot.startsAt) === Date.parse(expected.startsAt) &&
+    Date.parse(slot.endsAt) === Date.parse(expected.endsAt);
   if (payload.applied === true) {
     if (payload.hold.status !== expectedStatus) return false;
     if (!validCustomerSend(payload.customerSend)) return false;
-    // The recorded history must end with this action.
-    if (!Array.isArray(payload.hold.history) || payload.hold.history.length === 0) {
+    // The recorded history must end with this action (and, when the
+    // entry carries it, this transitionId).
+    if (history.length === 0) return false;
+    const last = history[history.length - 1];
+    if (last.action !== action) return false;
+    if (last.transitionId !== undefined && last.transitionId !== transitionId) {
       return false;
     }
-    const last = payload.hold.history[payload.hold.history.length - 1];
-    if (!isPlainObject(last) || last.action !== action) return false;
     if (action === 'alternative' && alternativeSlot) {
-      const offered = payload.hold.alternativeSlot;
-      if (!validSlotShape(offered)) return false;
-      if (Date.parse(offered.startsAt) !== Date.parse(alternativeSlot.startsAt)) return false;
-      if (Date.parse(offered.endsAt) !== Date.parse(alternativeSlot.endsAt)) return false;
+      if (!slotMatches(payload.hold.alternativeSlot, alternativeSlot)) return false;
     }
-  } else if (payload.customerSend !== null && !validCustomerSend(payload.customerSend)) {
-    return false;
+  } else {
+    // Duplicate acks: validate the recorded history and effect, not
+    // just the echoed action. Two legitimate shapes:
+    //  - reconciled replay of a processed transitionId: the server
+    //    binding (originalTransition) must name THIS transitionId,
+    //    THIS action and the requested alternative slot, the history
+    //    must contain that transition, and the customer send must be
+    //    the original effect (same outboxId as the binding).
+    //  - state duplicate (fresh key, already in the target state):
+    //    status must already be this action's outcome, history must
+    //    contain this action, and no new send may be claimed.
+    if (payload.customerSend !== null && !validCustomerSend(payload.customerSend)) {
+      return false;
+    }
+    if (payload.reconciled === true) {
+      const binding = payload.originalTransition;
+      if (!isPlainObject(binding)) return false;
+      if (binding.transitionId !== transitionId) return false;
+      if (binding.action !== action) return false;
+      if (action === 'alternative' || alternativeSlot) {
+        if (!slotMatches(binding.alternativeSlot, alternativeSlot)) return false;
+      } else if (binding.alternativeSlot !== null && binding.alternativeSlot !== undefined) {
+        return false;
+      }
+      const recorded = history.find(
+        (entry) =>
+          isPlainObject(entry) &&
+          entry.action === action &&
+          (entry.transitionId === undefined || entry.transitionId === transitionId),
+      );
+      if (!recorded) return false;
+      if (
+        binding.toStatus !== undefined &&
+        binding.toStatus !== null &&
+        recorded.toStatus !== undefined &&
+        recorded.toStatus !== binding.toStatus
+      ) {
+        return false;
+      }
+      if (!validCustomerSend(payload.customerSend)) return false;
+      if (
+        typeof binding.outboxId === 'string' &&
+        binding.outboxId !== '' &&
+        payload.customerSend.outboxId !== binding.outboxId
+      ) {
+        return false;
+      }
+    } else {
+      if (payload.customerSend !== null) return false;
+      if (action === 'alternative' && alternativeSlot) {
+        // Already offered this slot, or it is the slot already held.
+        const alreadyOffered =
+          payload.hold.status === 'Alternative Offered' &&
+          slotMatches(payload.hold.alternativeSlot, alternativeSlot) &&
+          history.some((entry) => isPlainObject(entry) && entry.action === 'alternative');
+        const alreadyHeld =
+          payload.hold.status === 'Held' && slotMatches(payload.hold.slot, alternativeSlot);
+        if (!alreadyOffered && !alreadyHeld) return false;
+      } else {
+        if (payload.hold.status !== expectedStatus) return false;
+        if (!history.some((entry) => isPlainObject(entry) && entry.action === action)) {
+          return false;
+        }
+      }
+    }
   }
   return true;
 }

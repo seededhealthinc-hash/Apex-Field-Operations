@@ -220,7 +220,7 @@ function result(hold, fields) {
   };
 }
 
-function applyTransition(hold, { action, toStatus, slot, alternativeSlot, at }) {
+function applyTransition(hold, { action, toStatus, slot, alternativeSlot, at, transitionId }) {
   const templateForAction = {
     confirm: 'hold-confirmed',
     alternative: 'hold-alternative-offered',
@@ -240,7 +240,20 @@ function applyTransition(hold, { action, toStatus, slot, alternativeSlot, at }) 
     alternativeSlot,
     history: [
       ...hold.history,
-      frozenClone({ action, fromStatus: hold.status, toStatus, at: at ?? null }),
+      frozenClone({
+        action,
+        fromStatus: hold.status,
+        toStatus,
+        at: at ?? null,
+        // Round 6 (APEX-018/019): when the caller supplies its
+        // idempotency key, the history entry carries it, so a replay
+        // acknowledgement can be checked against the exact recorded
+        // transition — a contradictory reuse of the key can never
+        // look like the recorded action.
+        ...(typeof transitionId === 'string' && transitionId !== ''
+          ? { transitionId }
+          : {}),
+      }),
     ],
   });
   return result(nextHold, { applied: true, effects: [send] });
@@ -252,7 +265,7 @@ function applyTransition(hold, { action, toStatus, slot, alternativeSlot, at }) 
  * The input hold is never mutated.
  */
 export function transitionHold(hold, options = {}) {
-  const { action, alternativeSlot = null, at = null, now = undefined } =
+  const { action, alternativeSlot = null, at = null, now = undefined, transitionId = null } =
     options !== null && typeof options === 'object' ? options : {};
   // Round 3 (APEX-019/020): when the caller supplies an injectable
   // `now`, a slot starting at or before it can never be confirmed (or
@@ -321,6 +334,7 @@ export function transitionHold(hold, options = {}) {
       slot: hold.slot,
       alternativeSlot: hold.alternativeSlot,
       at,
+      transitionId,
     });
   }
 
@@ -345,6 +359,7 @@ export function transitionHold(hold, options = {}) {
       slot: bookedSlot,
       alternativeSlot: null,
       at,
+      transitionId,
     });
   }
 
@@ -385,5 +400,6 @@ export function transitionHold(hold, options = {}) {
     slot: hold.slot,
     alternativeSlot: offered,
     at,
+    transitionId,
   });
 }

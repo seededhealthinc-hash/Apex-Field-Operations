@@ -1256,6 +1256,7 @@ export class ApexService {
             : null,
           lastGateCheck: null,
           processedTransitionIds: [],
+          processedTransitions: {},
           version: 1,
           createdAt: at,
           updatedAt: at,
@@ -1550,6 +1551,30 @@ export class ApexService {
       const alreadyProcessed =
         record.decisionState.processedDecisionIds.includes(decisionId);
       const duplicateOutcome = type === 'approve' && record.quote.status === 'Approved';
+      // Round 6 (APEX-018, same pattern as hold transitions): a
+      // decisionId is bound to the decision type it first applied.
+      // Reusing it for a different type (approve then reject) is a
+      // conflict, never a duplicate acknowledgement for a decision
+      // that did not happen. Nothing changes; use a fresh decisionId.
+      if (alreadyProcessed) {
+        const original = record.decisionState.history.find(
+          (entry) => entry.decisionId === decisionId,
+        );
+        if (!original || original.type !== type) {
+          return {
+            blocked: true,
+            code: 'DECISION_ID_CONFLICT',
+            reason: original
+              ? `That decisionId was already used for "${original.type}" on this ` +
+                'quote, so it cannot also be used for a different decision. ' +
+                'Nothing was changed or sent; use a new decisionId.'
+              : 'That decisionId was already processed but its original ' +
+                'decision cannot be verified, so this reuse is refused. ' +
+                'Nothing was changed or sent; use a new decisionId.',
+            quote: quoteDetail(record, principal),
+          };
+        }
+      }
 
       // APEX-029 round 2: a present-but-invalid/past appointment blocks
       // approval (quote stays Pending Review, no send, decisionId not
@@ -1775,6 +1800,7 @@ export class ApexService {
           : null,
         lastGateCheck: null,
         processedTransitionIds: [],
+        processedTransitions: {},
         version: 1,
         createdAt: at,
         updatedAt: at,
@@ -1832,6 +1858,35 @@ export class ApexService {
     const outcome = await this.#store.transact((state) => {
       const record = this.#ownHold(state, principal, holdId);
       if (record.processedTransitionIds.includes(transitionId)) {
+        // Round 6 (APEX-018/019): a transitionId is bound to the
+        // exact action + requested alternative slot it first
+        // applied. Reusing it for a DIFFERENT decision (confirm then
+        // cancel, a different alternative slot, an added slot
+        // payload) is a conflict — never a successful duplicate
+        // acknowledgement for an action that did not happen. The
+        // hold, its history and the outbox are left untouched; the
+        // caller must use a fresh transitionId for a new decision.
+        const binding = transitionBindingFor(state, record, transitionId);
+        const requestedSlot = requestedAlternativeSlot(action, alternativeSlot);
+        if (
+          !binding ||
+          binding.action !== action ||
+          !sameSlotPayload(binding.alternativeSlot, requestedSlot)
+        ) {
+          return {
+            blocked: true,
+            code: 'TRANSITION_ID_CONFLICT',
+            reason: binding
+              ? `That transitionId was already used for "${binding.action}" on this ` +
+                'hold, so it cannot also be used for a different decision. ' +
+                'Nothing was changed or sent; use a new transitionId for the ' +
+                'new decision.'
+              : 'That transitionId was already processed but its original ' +
+                'decision cannot be verified, so this reuse is refused. ' +
+                'Nothing was changed or sent; use a new transitionId.',
+            hold: holdDetail(record),
+          };
+        }
         const existingSend = Object.values(state.outbox).find(
           (entry) => entry.dedupeKey === `hold-transition:${record.id}:${transitionId}`,
         );
@@ -1839,7 +1894,8 @@ export class ApexService {
           duplicate: true,
           reconciled: true,
           transitionId,
-          action,
+          action: binding.action,
+          originalTransition: structuredClone(binding),
           reason: 'That hold decision was already processed; no duplicate customer send.',
           hold: holdDetail(record),
           customerSend: existingSend
@@ -1847,7 +1903,13 @@ export class ApexService {
             : null,
         };
       }
-      const result = transitionHold(record.hold, { action, alternativeSlot, at, now: this.#now() });
+      const result = transitionHold(record.hold, {
+        action,
+        alternativeSlot,
+        at,
+        now: this.#now(),
+        transitionId,
+      });
       if (result.blocked) {
         return {
           blocked: true,
@@ -1965,6 +2027,9 @@ export class ApexService {
           gates: gateResult.gates,
           reasons: gateResult.reasons,
           failedGates,
+          // Round 6: neighbouring-slot travel-gap evidence (required
+          // gap, operative count, too-close neighbour counts).
+          travelDetail: gateResult.travelDetail ?? null,
           checkedAt: at,
           travelEvidence: travelEvidence
             ? {
@@ -2058,6 +2123,21 @@ export class ApexService {
         },
         at,
       });
+      // Round 6: durably bind this transitionId to the exact action
+      // + requested alternative slot + effect it applied, in the
+      // same transaction, so any later reuse can be checked against
+      // what actually happened (see replay handling above).
+      record.processedTransitions ??= {};
+      const binding = {
+        transitionId,
+        action,
+        alternativeSlot: requestedAlternativeSlot(action, alternativeSlot),
+        slot: structuredClone(record.hold.slot),
+        toStatus: record.hold.status,
+        outboxId,
+        at,
+      };
+      record.processedTransitions[transitionId] = structuredClone(binding);
       audit(state, {
         accountId: principal.accountId,
         actorUserId: principal.userId,
@@ -2070,6 +2150,7 @@ export class ApexService {
         applied: true,
         transitionId,
         action,
+        originalTransition: structuredClone(binding),
         ...(gateCheck ? { gateCheck } : {}),
         hold: holdDetail(record),
         customerSend: { outboxId, status: 'pending' },
@@ -2309,6 +2390,89 @@ function deriveTravelEvidence(state, principal, quoteId, ownRecord = null) {
       (Date.parse(b.evaluatedAt ?? '') || 0) - (Date.parse(a.evaluatedAt ?? '') || 0),
   );
   return candidates[0];
+}
+
+/**
+ * Round 6 (APEX-018/019): the requested alternative-slot payload a
+ * transitionId binds to. Only an 'alternative' action carries a
+ * slot; a slot supplied with confirm/cancel is part of the payload
+ * too, so adding one on replay is a different payload. Returns a
+ * plain { startsAt, endsAt } copy, or null when no slot was
+ * supplied. Malformed slots are returned as-is (they can never
+ * equal a stored valid slot, so replay conflicts; a fresh malformed
+ * alternative is rejected by core as before).
+ */
+function requestedAlternativeSlot(action, alternativeSlot) {
+  if (alternativeSlot === null || alternativeSlot === undefined) return null;
+  if (typeof alternativeSlot === 'object' && !Array.isArray(alternativeSlot)) {
+    return {
+      startsAt: alternativeSlot.startsAt ?? null,
+      endsAt: alternativeSlot.endsAt ?? null,
+    };
+  }
+  return { startsAt: null, endsAt: null, malformed: true };
+}
+
+/** Slot payload equality by instant (same time, any ISO format). */
+function sameSlotPayload(a, b) {
+  if (a === null && b === null) return true;
+  if (!a || !b) return false;
+  const aStart = parseStrictIsoInstant(a.startsAt);
+  const aEnd = parseStrictIsoInstant(a.endsAt);
+  const bStart = parseStrictIsoInstant(b.startsAt);
+  const bEnd = parseStrictIsoInstant(b.endsAt);
+  if (aStart === null || aEnd === null || bStart === null || bEnd === null) {
+    return false;
+  }
+  return aStart === bStart && aEnd === bEnd;
+}
+
+/**
+ * Round 6: the stored binding for a processed transitionId. New
+ * records carry `processedTransitions` written in the applying
+ * transaction. Legacy records (pre-round-6) derive the action from
+ * the outbox entry the transition enqueued (`customer-hold-<action>`
+ * under the transition's dedupe key) — that entry exists for every
+ * applied transition — and the alternative slot from the hold's
+ * current alternative when the action was 'alternative'. When
+ * neither exists the binding is unverifiable and replay fails
+ * closed (null).
+ */
+function transitionBindingFor(state, record, transitionId) {
+  const stored = record.processedTransitions?.[transitionId];
+  if (stored && typeof stored.action === 'string') {
+    return {
+      transitionId,
+      action: stored.action,
+      alternativeSlot: stored.alternativeSlot ?? null,
+      slot: stored.slot ?? null,
+      toStatus: stored.toStatus ?? null,
+      outboxId: stored.outboxId ?? null,
+      at: stored.at ?? null,
+    };
+  }
+  const entry = Object.values(state.outbox).find(
+    (candidate) => candidate.dedupeKey === `hold-transition:${record.id}:${transitionId}`,
+  );
+  const match =
+    typeof entry?.kind === 'string'
+      ? /^customer-hold-(confirm|alternative|cancel)$/.exec(entry.kind)
+      : null;
+  if (!match) return null;
+  const action = match[1];
+  return {
+    transitionId,
+    action,
+    alternativeSlot:
+      action === 'alternative' && record.hold.alternativeSlot
+        ? structuredClone(record.hold.alternativeSlot)
+        : null,
+    slot: structuredClone(record.hold.slot),
+    toStatus: null,
+    outboxId: entry.id,
+    at: entry.createdAt ?? null,
+    legacy: true,
+  };
 }
 
 function holdDetail(record) {

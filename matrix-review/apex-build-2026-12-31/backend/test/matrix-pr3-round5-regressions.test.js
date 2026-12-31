@@ -7,6 +7,7 @@ import {
   MemoryStore,
   MockRoutingProvider,
   OutboxWorker,
+  ReconciliationAuthority,
   createApexHttpHandler,
   createEtaService,
 } from '../src/index.js';
@@ -84,6 +85,30 @@ function dispatchInput(overrides = {}) {
     lines: [{ description: 'Labour', quantity: 1, ratePence: 5000 }],
     ...overrides,
   };
+}
+
+// Round 6 (APEX-018): reconciliation requires a signed capability
+// issued after provider verification; self-declared actor/proof no
+// longer suffices. Test-only secret + mocked verifier.
+const RECON_SECRET = 'test-only-reconciliation-secret-0123456789';
+function reconAuthority(verifier = async () => true) {
+  return new ReconciliationAuthority({
+    secret: RECON_SECRET,
+    providerVerifier: verifier,
+    now: () => NOW,
+  });
+}
+async function reconcileWithCapability(worker, authority, store, entryId, { outcome, actor, proof, reason }) {
+  const entry = store.read().outbox[entryId];
+  const fullProof = {
+    assertedOutcome: outcome === 'pending' ? 'not-delivered' : outcome,
+    entryId,
+    idempotencyKey: entry.dedupeKey,
+    checkedAt: NOW.toISOString(),
+    ...proof,
+  };
+  const capability = await authority.issueCapability({ actor, entry, outcome, proof: fullProof });
+  return worker.reconcile(entryId, { outcome, reason, actor, proof: fullProof, capability });
 }
 
 const counts = (store) => ({
@@ -258,6 +283,7 @@ test('R5-018: reconcile without actor/proof cannot requeue after connection loss
       },
     },
     now: () => NOW,
+    reconciliationAuthority: reconAuthority(),
   });
   assert.equal((await worker.runOnce())[0].outcome, 'unconfirmed');
   assert.equal(deliveries, 1);
@@ -291,8 +317,10 @@ test('R5-018: proved-not-delivered requeue reuses idempotency key; late landing 
   const effects = new Set();
   const seenKeys = [];
   let attempt = 0;
+  const authority = reconAuthority();
   const worker = new OutboxWorker({
     store,
+    reconciliationAuthority: authority,
     transport: {
       async deliver(entry) {
         attempt += 1;
@@ -311,7 +339,7 @@ test('R5-018: proved-not-delivered requeue reuses idempotency key; late landing 
   });
   assert.equal((await worker.runOnce())[0].outcome, 'unconfirmed');
 
-  const reconciled = await worker.reconcile(entryId, {
+  const reconciled = await reconcileWithCapability(worker, authority, store, entryId, {
     outcome: 'pending',
     reason: 'Provider log checked',
     actor: ownerActor(principal),
@@ -353,6 +381,7 @@ test('R5-018: reconcile while sending is refused and does not disturb delivery',
   let reconcileError = null;
   worker = new OutboxWorker({
     store,
+    reconciliationAuthority: reconAuthority(),
     transport: {
       async deliver() {
         reconcileError = await worker

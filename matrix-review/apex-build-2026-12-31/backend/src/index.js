@@ -90,4 +90,11 @@ export {
   transcriptionAvailability,
   validateXeroDraftPayload,
 } from './integrations/contracts.js';
-export { OUTBOX_KINDS, OutboxWorker } from './integrations/outbox-worker.js';
+export {
+  OUTBOX_KINDS,
+  OutboxWorker,
+  RECONCILIATION_PROOF_MAX_AGE_MS,
+  RECONCILIATION_PROOF_SOURCES,
+  ReconciliationAuthority,
+  generateReconciliationSecret,
+} from './integrations/outbox-worker.js';
