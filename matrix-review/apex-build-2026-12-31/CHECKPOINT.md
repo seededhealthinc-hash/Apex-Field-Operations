@@ -80,3 +80,13 @@ Next autonomous: authoritative server/frontend wiring local, auth/persistence de
 - Tests: new `backend/test/dispatch-integrations.test.js` (+10). Final: backend `npm test` 126/126 pass, core `npm test` 80/80 pass, no network/key/spend.
 - Matrix: APEX-029 missing→partial (local slice only); APEX-025/026/030/033/034 evidence added, statuses unchanged; counts mechanically recomputed: 54 rows, verified 14, partial 33, missing 3 (040, 041, 045), proposed 4.
 - Status: EXECUTED locally, awaiting independent Matrix verification (Builder does not clear its own slice). Launch still NOT READY: APEX-045 authoritative wiring, Maps billing/key + Groq founder taps, Make/ServiceM8/Xero activation + APEX-TEST legs, Levy & Loom live checkout/portal, native AAB/iOS + real-device tests, full cross-platform Matrix gate, founder publish/spend/live decisions all outstanding.
+
+## Update — GPT Matrix PR3 round-4 FAILED findings remediated (Builder), retest pending
+- Verdict: comment 8263561161 at head c5c02dc. Correction on same PR3 branch; no merge/deploy/publish/spend/production activation; CI unverified; launch NOT READY (unchanged). Detail: `MATRIX-SUBMISSION.md` round 4.
+- Composed dispatch (APEX-014/022/052): service/store/dispatch/ETA provider under one verified environment; fixture/hand-rolled/mismatched refused in production; factory honours dispatchService + etaService, smoke-tested by invoking authenticated dispatch.
+- Atomic intake (APEX-030): durable reservation + single-transaction quote/hold/outbox/registry commit; exactly one quote across instances, interruption, restart, replay.
+- Ack/delivery (APEX-018): action-specific decision/dispatch/hold ack validation, deadline through body consumption, original retry key; definite-failure-only outbox retry, generic connection loss unconfirmed, durable reconciliation, interrupted-sending recovery.
+- Booking gates (APEX-019/020/026): dispatch holds carry gate evidence; confirm rechecks current area/hours/travel evidence and blocks while gates fail; no approved manual override exists, none accepted.
+- Honest logging (APEX-025/027): routing attempted/outcome per stage in result + Make quote-log payload; mapsCall only when actually attempted.
+- Test evidence (Builder run, mocked): core 85/85, backend 150/150 (+13 round-4 regressions in `backend/test/matrix-pr3-round4-regressions.test.js`), no network/key/spend.
+- Status: EXECUTED locally, awaiting independent GPT Matrix re-verification (Builder does not clear its own fixes). Launch still NOT READY: APEX-045 wiring, Maps billing/key + Groq founder taps, Make/ServiceM8/Xero activation, native AAB/iOS + real-device, full cross-platform Matrix, founder publish/spend/live decisions outstanding.

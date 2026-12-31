@@ -65,6 +65,124 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// Round 4 (APEX-018): action-specific acknowledgement validation. A
+// 200 is success only when identity, status, version and effect all
+// match the action that was sent; anything else is ambiguous
+// (unknown outcome, retry with the ORIGINAL key), never success.
+const QUOTE_STATUSES = [
+  'Pending Review',
+  'Change Requested',
+  'Approved',
+  'Auto-confirmed',
+  'Rejected',
+  'Sent',
+];
+const HOLD_STATUSES = ['Held', 'Alternative Offered', 'Confirmed', 'Cancelled'];
+const OUTBOX_STATUSES = ['pending', 'sending', 'delivered', 'failed', 'unconfirmed'];
+
+function validCustomerSend(value) {
+  return (
+    isPlainObject(value) &&
+    typeof value.outboxId === 'string' &&
+    value.outboxId !== '' &&
+    OUTBOX_STATUSES.includes(value.status)
+  );
+}
+
+function validDecisionAck(payload, { quoteId, type, decisionId, reviewedVersion }) {
+  if (!isPlainObject(payload)) return false;
+  if ((payload.applied === true) === (payload.duplicate === true)) return false;
+  if (payload.decisionId !== decisionId) return false;
+  if (payload.decisionType !== undefined && payload.decisionType !== type) return false;
+  if (payload.quoteId !== undefined && payload.quoteId !== quoteId) return false;
+  if (!QUOTE_STATUSES.includes(payload.status)) return false;
+  if (!Number.isSafeInteger(payload.quoteVersion) || payload.quoteVersion < 1) return false;
+  const expectedStatus = {
+    approve: 'Approved',
+    change: 'Change Requested',
+    reject: 'Rejected',
+  }[type];
+  if (expectedStatus === undefined) return false;
+  // Applied ack must show exactly this action's outcome status; a
+  // duplicate replay may legitimately report a later status.
+  if (payload.applied === true && payload.status !== expectedStatus) return false;
+  if (type === 'approve') {
+    // Approval binds to the reviewed version; an ack naming any other
+    // version is inconsistent, and the send effect must be present.
+    if (payload.quoteVersion !== reviewedVersion) return false;
+    if (!validCustomerSend(payload.customerSend)) return false;
+  } else if (payload.customerSend !== null) {
+    // Change/reject send the customer nothing — ever.
+    return false;
+  }
+  if (payload.quote !== undefined) {
+    if (!isPlainObject(payload.quote)) return false;
+    if (payload.quote.id !== quoteId) return false;
+    if (payload.quote.status !== payload.status) return false;
+    if (
+      payload.quote.quoteVersion !== undefined &&
+      payload.quote.quoteVersion !== payload.quoteVersion
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validDispatchAck(payload, { intakeKey }) {
+  if (!isPlainObject(payload)) return false;
+  if (typeof payload.duplicate !== 'boolean') return false;
+  const dispatch = payload.dispatch;
+  if (!isPlainObject(dispatch)) return false;
+  if (dispatch.intakeKey !== intakeKey) return false;
+  if (!['pending-review', 'hold'].includes(dispatch.branch)) return false;
+  if (!isPlainObject(dispatch.quote)) return false;
+  if (typeof dispatch.quote.id !== 'string' || dispatch.quote.id === '') return false;
+  // Dispatch always lands Pending Review and sends/books nothing.
+  if (dispatch.quote.status !== 'Pending Review') return false;
+  if (dispatch.customerSend !== false || dispatch.calendarEvent !== false) return false;
+  if (!isPlainObject(dispatch.outbox)) return false;
+  if (dispatch.outbox.kind !== 'make-quote-log') return false;
+  if (!OUTBOX_STATUSES.includes(dispatch.outbox.status)) return false;
+  if (typeof dispatch.outbox.id !== 'string' || dispatch.outbox.id === '') return false;
+  if (typeof dispatch.mapsCallMade !== 'boolean') return false;
+  if (dispatch.hold !== null && dispatch.hold !== undefined) {
+    if (!isPlainObject(dispatch.hold) || !HOLD_STATUSES.includes(dispatch.hold.status)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validHoldAck(payload, { holdId, action, transitionId, alternativeSlot }) {
+  if (!isPlainObject(payload)) return false;
+  if ((payload.applied === true) === (payload.duplicate === true)) return false;
+  if (payload.transitionId !== transitionId) return false;
+  if (payload.action !== undefined && payload.action !== action) return false;
+  if (!isPlainObject(payload.hold)) return false;
+  if (payload.hold.id !== holdId) return false;
+  if (!HOLD_STATUSES.includes(payload.hold.status)) return false;
+  const expectedStatus = {
+    confirm: 'Confirmed',
+    alternative: 'Alternative Offered',
+    cancel: 'Cancelled',
+  }[action];
+  if (expectedStatus === undefined) return false;
+  if (payload.applied === true) {
+    if (payload.hold.status !== expectedStatus) return false;
+    if (!validCustomerSend(payload.customerSend)) return false;
+    if (action === 'alternative' && alternativeSlot) {
+      const offered = payload.hold.alternativeSlot;
+      if (!isPlainObject(offered)) return false;
+      if (Date.parse(offered.startsAt) !== Date.parse(alternativeSlot.startsAt)) return false;
+      if (Date.parse(offered.endsAt) !== Date.parse(alternativeSlot.endsAt)) return false;
+    }
+  } else if (payload.customerSend !== null && !validCustomerSend(payload.customerSend)) {
+    return false;
+  }
+  return true;
+}
+
 function assertBaseUrl(baseUrl) {
   let url;
   try {
@@ -116,8 +234,8 @@ export function createApexApiClient(options = {}) {
     throw new TypeError('fetchImpl must be a function.');
   }
   const root = assertBaseUrl(baseUrl);
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
-    throw new TypeError('timeoutMs must be between 1000 and 60000.');
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 10 || timeoutMs > 60000) {
+    throw new TypeError('timeoutMs must be between 10 and 60000.');
   }
   // Memory only — deliberately never persisted by this module.
   let sessionToken = null;
@@ -132,17 +250,38 @@ export function createApexApiClient(options = {}) {
     if (sessionToken) headers.authorization = `Bearer ${sessionToken}`;
     if (csrfToken && method !== 'GET') headers['x-apex-csrf'] = csrfToken;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Round 4 (APEX-018): ONE deadline covers the fetch AND consuming
+    // the response body. A stalled body (headers arrived, body never
+    // completes) times out as an ambiguous mutation outcome instead
+    // of pending forever; the race also bounds mocked transports
+    // that ignore the abort signal.
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(
+          Object.assign(new Error('Request timed out.'), {
+            name: 'AbortError',
+            code: 'REQUEST_TIMEOUT',
+          }),
+        );
+      }, timeoutMs);
+    });
+    deadline.catch(() => {});
+    const withDeadline = (promise) => Promise.race([promise, deadline]);
     let response;
     try {
-      response = await fetchImpl(`${root}${path}`, {
-        method,
-        headers,
-        credentials: 'include',
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: controller.signal,
-      });
+      response = await withDeadline(
+        fetchImpl(`${root}${path}`, {
+          method,
+          headers,
+          credentials: 'include',
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: controller.signal,
+        }),
+      );
     } catch (error) {
+      clearTimeout(timer);
       // APEX-018 round 2: a lost response to a mutation means the
       // outcome is unknown — it may already be committed. Never claim
       // nothing was sent; tell the caller to reconcile / retry with
@@ -158,8 +297,6 @@ export function createApexApiClient(options = {}) {
           : 'Could not reach Apex. Check your connection and try again.',
         { status: 0, outcomeUnknown: mutation },
       );
-    } finally {
-      clearTimeout(timer);
     }
     const mutation = method !== 'GET';
     // Bounded body read (APEX-018 round 3): stream when possible and
@@ -182,7 +319,7 @@ export function createApexApiClient(options = {}) {
         let received = 0;
         let bodyText = '';
         for (;;) {
-          const { done, value } = await reader.read();
+          const { done, value } = await withDeadline(reader.read());
           if (done) break;
           received += value?.byteLength ?? value?.length ?? 0;
           if (received > MAX_RESPONSE_BYTES) {
@@ -196,7 +333,7 @@ export function createApexApiClient(options = {}) {
         bodyText += decoder.decode();
         text = bodyText;
       } else {
-        text = await response.text();
+        text = await withDeadline(response.text());
         if (typeof text !== 'string') text = String(text ?? '');
         if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
           throw Object.assign(new Error('response too large'), {
@@ -205,6 +342,7 @@ export function createApexApiClient(options = {}) {
         }
       }
     } catch (error) {
+      clearTimeout(timer);
       if (mutation) {
         throw unknownOutcomeError(
           response.status ?? 0,
@@ -221,6 +359,7 @@ export function createApexApiClient(options = {}) {
         { status: response.status ?? 0, outcomeUnknown: false },
       );
     }
+    clearTimeout(timer);
     let payload = null;
     let parseFailed = false;
     if (text) {
@@ -387,15 +526,12 @@ export function createApexApiClient(options = {}) {
         );
         // Validated acknowledgement shape (APEX-018 round 3): anything
         // else on a 200 is ambiguous, not success.
-        const ackValid =
-          isPlainObject(payload) &&
-          (payload.applied === true) !== (payload.duplicate === true) &&
-          payload.decisionId === decisionId &&
-          typeof payload.status === 'string' &&
-          payload.status !== '' &&
-          Number.isSafeInteger(payload.quoteVersion) &&
-          payload.quoteVersion >= 1 &&
-          (payload.customerSend === null || isPlainObject(payload.customerSend));
+        const ackValid = validDecisionAck(payload, {
+          quoteId,
+          type,
+          decisionId,
+          reviewedVersion,
+        });
         if (!ackValid) throw unknownOutcomeError(200, 'decision acknowledgement was malformed');
         return payload;
       } catch (error) {
@@ -415,7 +551,11 @@ export function createApexApiClient(options = {}) {
      */
     async submitDispatch(dispatch, { intakeKey = newIdempotencyKey('intake') } = {}) {
       try {
-        return await request('POST', '/dispatch', { ...dispatch, intakeKey });
+        const payload = await request('POST', '/dispatch', { ...dispatch, intakeKey });
+        if (!validDispatchAck(payload, { intakeKey })) {
+          throw unknownOutcomeError(200, 'dispatch acknowledgement was malformed');
+        }
+        return payload;
       } catch (error) {
         if (error instanceof ApexApiError && error.outcomeUnknown) {
           error.idempotencyKey = intakeKey;
@@ -427,8 +567,22 @@ export function createApexApiClient(options = {}) {
     getPaymentPlan() {
       return request('GET', '/payments/plan');
     },
-    createHold(hold) {
-      return request('POST', '/holds', hold);
+    async createHold(hold) {
+      const payload = await request('POST', '/holds', hold);
+      const ackValid =
+        isPlainObject(payload) &&
+        (payload.applied === true) !== (payload.duplicate === true) &&
+        isPlainObject(payload.hold) &&
+        typeof payload.hold.id === 'string' &&
+        payload.hold.id !== '' &&
+        HOLD_STATUSES.includes(payload.hold.status) &&
+        (hold?.quoteId === undefined || payload.hold.quoteId === hold.quoteId);
+      if (!ackValid) {
+        const error = unknownOutcomeError(200, 'hold creation acknowledgement was malformed');
+        if (hold?.idempotencyKey) error.idempotencyKey = hold.idempotencyKey;
+        throw error;
+      }
+      return payload;
     },
     listHolds() {
       return request('GET', '/holds');
@@ -443,16 +597,12 @@ export function createApexApiClient(options = {}) {
           action,
           alternativeSlot,
         });
-        const ackValid =
-          isPlainObject(payload) &&
-          (payload.applied === true) !== (payload.duplicate === true) &&
-          isPlainObject(payload.hold) &&
-          payload.hold.id === holdId &&
-          typeof payload.hold.status === 'string' &&
-          payload.hold.status !== '' &&
-          (payload.customerSend === undefined ||
-            payload.customerSend === null ||
-            isPlainObject(payload.customerSend));
+        const ackValid = validHoldAck(payload, {
+          holdId,
+          action,
+          transitionId,
+          alternativeSlot,
+        });
         if (!ackValid) throw unknownOutcomeError(200, 'hold acknowledgement was malformed');
         return payload;
       } catch (error) {

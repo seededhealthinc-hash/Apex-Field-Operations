@@ -37,6 +37,22 @@ import { isFixtureBranded, isProductionBranded } from './provider-brand.js';
 // from the proxy invariants) surfaces as our typed refusal, not a raw
 // throw. An unreadable marker is never trusted as "not a fixture":
 // production still requires the brand, which a proxy cannot forge.
+// Round 4 (APEX-014/022/052): ETA services carry a verified
+// composition identity (environment + provider kind) in a WeakMap
+// recorded by createEtaService itself. Dispatch/HTTP composition
+// checks read this internal registry — a hand-rolled object with
+// getRouteEta/geocode methods has no entry and is refused, so a
+// development fixture can never be relabelled into production by
+// wrapping it. Deliberately not exported from the package index.
+const etaServiceMeta = new WeakMap();
+
+export function etaServiceConfiguration(etaService) {
+  if (etaService === null || (typeof etaService !== 'object' && typeof etaService !== 'function')) {
+    return null;
+  }
+  return etaServiceMeta.get(etaService) ?? null;
+}
+
 function safeRead(provider, key) {
   try {
     return provider?.[key];
@@ -110,7 +126,7 @@ export function createEtaService({
     return result;
   }
 
-  return Object.freeze({
+  const service = Object.freeze({
     flags: effectiveFlags,
     environment: effectiveEnvironment,
 
@@ -125,4 +141,17 @@ export function createEtaService({
       return assertProductionResult(await provider.geocode(address));
     },
   });
+  etaServiceMeta.set(
+    service,
+    Object.freeze({
+      environment: effectiveEnvironment,
+      providerKind: isFixtureProvider
+        ? 'fixture'
+        : isProductionBranded(provider)
+          ? 'google-maps'
+          : 'unverified',
+      isFixtureProvider,
+    }),
+  );
+  return service;
 }

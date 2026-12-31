@@ -226,10 +226,21 @@ missing/invalid/past appointment), geocode+ETA via the injected ETA
 service, area/hours/capacity/travel gates failing closed to a
 provisional hold, persisted intake_key dedupe, Make quote-log
 enqueued to the outbox. Dispatch never sends or auto-confirms.
+Round 4: service/store/dispatch/ETA provider compose under one
+verified environment (fixture refused in production, hand-rolled
+wrappers refused; the application factory honours `dispatchService`
+and `etaService`); intake identity is durably reserved then
+quote+hold+outbox+registry commit in one transaction (exactly one
+quote across instances/interruption/restart); gate-failed holds
+recheck current area/hours/travel evidence at confirm with no
+client override; routing log records actual attempted/outcome.
 `src/integrations/contracts.js`: Make/ServiceM8 (9046239 OFF)/Xero
 draft-only/Levy & Loom £495+£79 contracts — approved-only builders,
 no secrets in payloads, success page grants nothing.
 `src/integrations/outbox-worker.js`: injected transport required
 (nothing sends by default); delivered/failed/unconfirmed honest
-states, unconfirmed never auto-retried. See
+states, unconfirmed never auto-retried; generic connection loss is
+uncertain delivery (only explicit definite failure retries),
+interrupted `sending` recovers to unconfirmed, and reconciliation
+is explicit/durable. See
 `../docs/DISPATCH-INTEGRATIONS-CONTRACTS.md`.

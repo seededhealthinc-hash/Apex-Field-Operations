@@ -63,3 +63,32 @@ Maps billing/key, Groq verification, Make/ServiceM8/Xero scenario
 activation (9046239 fix + APEX-TEST), Levy & Loom live checkout +
 portal, authoritative repo/deployment (APEX-045), native builds,
 Matrix gate, publish/spend/live approval.
+
+## Round 4 hardening (31 Dec 2026, Matrix PR3 comment 8263561161)
+
+- Composition: service/store/dispatch/ETA provider share one verified
+  environment; development fixture refused in production; hand-rolled
+  ETA/dispatch wrappers refused; `createApexApplication` honours
+  `dispatchService` (uses its service+store) and `etaService` (builds
+  dispatch on the factory service+store) instead of dropping them.
+- Atomic intake: account+intake_key is durably reserved first, then
+  quote + provisional hold + Make-log outbox + registry completion
+  commit in one serialised transaction. Concurrent instances,
+  interruption before commit, restart and replay yield exactly one
+  quote/hold/outbox entry.
+- Acknowledgements: frontend validates decision/dispatch/hold acks by
+  action (status, identity, reviewed version, effect); malformed acks
+  and stalled bodies are unknown-outcome with the original retry key,
+  under one deadline covering fetch + body consumption.
+- Delivery: only explicit definite failure retries; generic
+  connection loss/malformed results are `unconfirmed` with durable
+  reconciliation (`OutboxWorker.reconcile`); interrupted `sending`
+  recovers to `unconfirmed`, never re-delivered silently.
+- Booking gates: dispatch holds carry gate evidence; confirm
+  rechecks current area/hours/capacity/travel evidence and blocks
+  (`HOLD_GATE_FAILED`, no message, key unconsumed) while any gate
+  fails. No approved manual-override criteria exist in the
+  requirements/docs, so no client override is accepted.
+- Honest logging: routing log records attempted/outcome per stage
+  (geocode/route) in the dispatch result and Make quote-log payload;
+  `mapsCall` is true only when a provider call was actually made.

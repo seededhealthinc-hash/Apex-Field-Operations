@@ -26,7 +26,8 @@ import {
   Environment,
   resolveEffectiveEnvironment,
 } from '../feature-flags.js';
-import { ApexService } from '../domain/apex-service.js';
+import { ApexService, apexServiceStore } from '../domain/apex-service.js';
+import { DispatchService, dispatchConfiguration } from '../domain/dispatch-service.js';
 
 export const SESSION_COOKIE = 'apex_session';
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
@@ -245,6 +246,47 @@ export function createApexHttpHandler(options = {}) {
     }
     if (secureCookies !== true) {
       throw unsafeConfig('Session cookies must be Secure in production.');
+    }
+  }
+  // Round 4 (APEX-014/022/052): dispatch composition is verified, not
+  // trusted. The dispatch service must be a real DispatchService
+  // composed on THIS service and store, in THIS environment; a
+  // development fixture ETA can therefore never serve a production
+  // handler, and a hand-rolled submitDispatch object is refused.
+  if (dispatchService !== null) {
+    const meta = dispatchConfiguration(dispatchService);
+    if (meta === null) {
+      throw unsafeConfig(
+        'dispatchService must be a real DispatchService (verified composition); refusing an unverified dispatch object.',
+      );
+    }
+    if (meta.service !== service) {
+      throw unsafeConfig(
+        'dispatchService was composed on a different ApexService; compose service, store, dispatch and provider together.',
+      );
+    }
+    if (meta.store !== apexServiceStore(service)) {
+      throw unsafeConfig(
+        'dispatchService was composed on a different store than the service; intake cannot commit atomically across stores.',
+      );
+    }
+    if (meta.environment !== effectiveEnvironment) {
+      throw unsafeConfig(
+        `Environment mismatch: HTTP handler is "${effectiveEnvironment}" but dispatch is "${meta.environment}"` +
+          (meta.configuration.etaIsFixtureProvider
+            ? ' with a development fixture ETA provider'
+            : '') +
+          '. Refusing to start.',
+      );
+    }
+    if (
+      effectiveEnvironment === Environment.PRODUCTION &&
+      meta.configuration.etaConfigured &&
+      meta.configuration.etaProviderKind !== 'google-maps'
+    ) {
+      throw unsafeConfig(
+        'Production dispatch requires the Google Maps ETA provider; fixture/unverified routing is refused.',
+      );
     }
   }
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1024 || maxBodyBytes > 1024 * 1024) {
@@ -814,15 +856,29 @@ const APPLICATION_OPTIONS = [
   'maxBodyBytes',
   'cookieSecure',
   'dispatchService',
+  'etaService',
 ];
 
 /**
- * Composed application factory (APEX-014 round 3): one environment is
- * passed to BOTH the service and the HTTP handler, so the two halves
+ * Composed application factory (APEX-014 rounds 3-4): one environment
+ * is passed to the service, dispatch and HTTP handler, so the halves
  * cannot drift into a production handler over a non-production
- * service. Unknown options are refused, never ignored. Returns
- * { service, handle, environment } — construction only; binding a
- * socket / deploying remains a separate, founder-gated step.
+ * service or a development fixture provider. Unknown options are
+ * refused, never ignored.
+ *
+ * Dispatch composition (round 4 — the supported dispatchService
+ * option is honoured, never silently dropped):
+ *  - etaService: the factory builds DispatchService on the factory
+ *    service+store in the factory environment (fixture ETA therefore
+ *    refuses a production factory at construction).
+ *  - dispatchService: a prebuilt DispatchService is used with ITS
+ *    service+store as the application service+store; conflicting
+ *    store/scrypt/rate-limit options, a mismatched environment, or a
+ *    different etaService alongside it are refused.
+ *  - both/neither accordingly; neither leaves /dispatch honestly 503.
+ * Returns { service, handle, environment, dispatchService } —
+ * construction only; binding a socket / deploying remains a separate,
+ * founder-gated step.
  */
 export function createApexApplication(options = {}) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) {
@@ -845,15 +901,63 @@ export function createApexApplication(options = {}) {
     allowedOrigins,
     maxBodyBytes,
     cookieSecure,
+    dispatchService: suppliedDispatch = null,
+    etaService = null,
   } = options;
   const effectiveEnvironment = resolveEffectiveEnvironment({ environment });
-  const service = new ApexService({
-    store,
-    ...(now !== undefined ? { now } : {}),
-    ...(scryptParams !== undefined ? { scryptParams } : {}),
-    ...(loginRateLimit !== undefined ? { loginRateLimit } : {}),
-    environment: effectiveEnvironment,
-  });
+  let service;
+  let dispatchService = null;
+  if (suppliedDispatch !== null) {
+    const meta = dispatchConfiguration(suppliedDispatch);
+    if (meta === null) {
+      throw unsafeConfig(
+        'dispatchService must be a real DispatchService (verified composition); refusing an unverified dispatch object.',
+      );
+    }
+    if (meta.environment !== effectiveEnvironment) {
+      throw unsafeConfig(
+        `Environment mismatch: application is "${effectiveEnvironment}" but dispatch is "${meta.environment}"` +
+          (meta.configuration.etaIsFixtureProvider
+            ? ' with a development fixture ETA provider'
+            : '') +
+          '. Refusing to start.',
+      );
+    }
+    if (store !== undefined && store !== meta.store) {
+      throw unsafeConfig(
+        'dispatchService was composed on a different store than the supplied store; compose them together or omit one.',
+      );
+    }
+    if (now !== undefined || scryptParams !== undefined || loginRateLimit !== undefined) {
+      throw unsafeConfig(
+        'now/scryptParams/loginRateLimit cannot be applied to a prebuilt dispatchService; compose the application from store+etaService instead.',
+      );
+    }
+    if (etaService !== null && etaService !== meta.etaService) {
+      throw unsafeConfig(
+        'etaService does not match the ETA service the supplied dispatchService was composed with.',
+      );
+    }
+    service = meta.service;
+    dispatchService = suppliedDispatch;
+  } else {
+    service = new ApexService({
+      store,
+      ...(now !== undefined ? { now } : {}),
+      ...(scryptParams !== undefined ? { scryptParams } : {}),
+      ...(loginRateLimit !== undefined ? { loginRateLimit } : {}),
+      environment: effectiveEnvironment,
+    });
+    if (etaService !== null) {
+      dispatchService = new DispatchService({
+        service,
+        store,
+        etaService,
+        ...(now !== undefined ? { now } : {}),
+        environment: effectiveEnvironment,
+      });
+    }
+  }
   const handle = createApexHttpHandler({
     service,
     environment: effectiveEnvironment,
@@ -861,6 +965,12 @@ export function createApexApplication(options = {}) {
     ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
     ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
     ...(cookieSecure !== undefined ? { cookieSecure } : {}),
+    ...(dispatchService !== null ? { dispatchService } : {}),
   });
-  return Object.freeze({ service, handle, environment: effectiveEnvironment });
+  return Object.freeze({
+    service,
+    handle,
+    environment: effectiveEnvironment,
+    dispatchService,
+  });
 }

@@ -31,7 +31,7 @@ const OWNER = {
 
 async function setup({ failures = {}, withEta = true } = {}) {
   const store = new MemoryStore();
-  const service = new ApexService({ store, scryptParams: { N: 16384 }, now: () => NOW });
+  const service = new ApexService({ store, scryptParams: { N: 16384 }, now: () => NOW, environment: 'development' });
   const created = await service.provisionAccount(OWNER);
   const principal = await service.authenticate(created.session.token);
   await service.saveSettings(principal, {
@@ -44,7 +44,7 @@ async function setup({ failures = {}, withEta = true } = {}) {
   const etaService = withEta
     ? createEtaService({ provider, environment: 'development', now: () => NOW })
     : null;
-  const dispatch = new DispatchService({ service, store, etaService, now: () => NOW });
+  const dispatch = new DispatchService({ service, store, etaService, now: () => NOW, environment: 'development' });
   return { store, service, principal, provider, dispatch, token: created.session.token };
 }
 
@@ -290,8 +290,20 @@ test('frontend client: submitDispatch carries one intakeKey, payment plan reads 
       return {
         ok: true, status: 201,
         headers: { get: () => 'application/json' },
-        json: async () => ({ ok: true }),
-        text: async () => '{"ok":true}',
+        text: async () =>
+          JSON.stringify({
+            duplicate: false,
+            dispatch: {
+              intakeKey: 'intake-client-01',
+              branch: 'pending-review',
+              quote: { id: 'qte_client1', status: 'Pending Review' },
+              customerSend: false,
+              calendarEvent: false,
+              mapsCallMade: false,
+              hold: null,
+              outbox: { id: 'out_client1', kind: 'make-quote-log', status: 'pending' },
+            },
+          }),
       };
     },
   });

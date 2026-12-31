@@ -101,13 +101,49 @@ function assertApproved(quote, what) {
  * invalid/missing/past appointment logs Hold and must carry the
  * actionable appointment issues. Never carries a customer-send flag.
  */
-export function buildMakeQuoteLogPayload({ quote, intakeKey, branch, appointmentIssues = [] } = {}) {
+export function buildMakeQuoteLogPayload({
+  quote,
+  intakeKey,
+  branch,
+  appointmentIssues = [],
+  routingLog = null,
+} = {}) {
   requireObject(quote, 'Quote');
   if (typeof intakeKey !== 'string' || intakeKey.trim() === '') {
     fail('INTAKE_KEY_REQUIRED', 'A Make quote-log payload needs the dispatch intake_key for duplicate detection.');
   }
   if (!['pending-review', 'hold'].includes(branch)) {
     fail('INVALID_INPUT', 'branch must be "pending-review" or "hold".');
+  }
+  let routing = null;
+  if (routingLog !== null && routingLog !== undefined) {
+    requireObject(routingLog, 'Routing log');
+    const outcomes = ['not-attempted', 'succeeded', 'failed'];
+    if (
+      typeof routingLog.attempted !== 'boolean' ||
+      !outcomes.includes(routingLog.outcome) ||
+      (routingLog.attempted === false && routingLog.outcome !== 'not-attempted') ||
+      (routingLog.attempted === true && routingLog.outcome === 'not-attempted')
+    ) {
+      fail(
+        'ROUTING_LOG_INVALID',
+        'Routing log must record attempted true/false with a consistent outcome (not-attempted/succeeded/failed).',
+      );
+    }
+    routing = {
+      attempted: routingLog.attempted,
+      outcome: routingLog.outcome,
+      provider: typeof routingLog.provider === 'string' ? routingLog.provider : null,
+      reasonCode: typeof routingLog.reasonCode === 'string' ? routingLog.reasonCode : null,
+      geocodeAttempted: routingLog.geocodeAttempted === true,
+      geocodeOutcome: outcomes.includes(routingLog.geocodeOutcome)
+        ? routingLog.geocodeOutcome
+        : 'not-attempted',
+      routeAttempted: routingLog.routeAttempted === true,
+      routeOutcome: outcomes.includes(routingLog.routeOutcome)
+        ? routingLog.routeOutcome
+        : 'not-attempted',
+    };
   }
   const payload = {
     contract: 'apex.make.quote-log.v1',
@@ -142,7 +178,22 @@ export function buildMakeQuoteLogPayload({ quote, intakeKey, branch, appointment
     appointmentIssues: structuredClone(appointmentIssues ?? []),
     customerSend: false,
     calendarEvent: false,
-    mapsCall: branch !== 'hold',
+    // Round 4 (APEX-025/027): honest routing log. mapsCall records
+    // whether a Maps/provider call was ACTUALLY attempted, with the
+    // outcome — never inferred from the branch. Routing unconfigured,
+    // missing origin/destination and the invalid-appointment hold
+    // branch all log mapsCall: false / not-attempted.
+    mapsCall: routing?.attempted === true,
+    routing: routing ?? {
+      attempted: false,
+      outcome: 'not-attempted',
+      provider: null,
+      reasonCode: 'ROUTING_NOT_RECORDED',
+      geocodeAttempted: false,
+      geocodeOutcome: 'not-attempted',
+      routeAttempted: false,
+      routeOutcome: 'not-attempted',
+    },
   };
   return assertNoSecretsInPayload(payload);
 }

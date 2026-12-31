@@ -7,165 +7,73 @@
  *      to the hold branch — quote logged Hold/Pending Review, NO Maps
  *      call, NO Calendar effect, actionable reason returned)
  *   -> geocode + route/ETA via the injected ETA service (APEX-022–025;
- *      fixture provider in tests, Google adapter only after founder
- *      billing approval; ETA failure is honest, never invented)
+ *      fixture provider in development/tests only, Google adapter only
+ *      after founder billing approval; ETA failure is honest, never
+ *      invented, and the routing log records what was actually
+ *      attempted — APEX-025/027 round 4)
  *   -> service-area / hours / capacity / travel-gap gates (APEX-026;
- *      a failed gate creates a provisional hold, never a booking)
+ *      a failed gate creates a provisional hold carrying its gate
+ *      evidence, never a booking; confirm rechecks current evidence)
  *   -> quote created Pending Review, always (APEX-008). Dispatch never
  *      sends anything to the customer and never auto-confirms; it only
  *      reports auto-confirm eligibility for the gated live path.
  *   -> Make quote-log payload enqueued to the persisted outbox
  *      (APEX-006/027) for the outbox worker; nothing is delivered here.
  *
- * Duplicate detection (APEX-030): the client intake_key is persisted
- * per account. A retry/double-submit with the same key returns the
- * original dispatch — no second quote, no second Maps call, no second
- * outbox entry. A different key is a legitimate new job.
+ * Composition (APEX-014/022/052 round 4): service, store, dispatch and
+ * ETA provider must belong to ONE verified environment. The service
+ * must name that environment, the ETA service must be a branded
+ * createEtaService result for the same environment (a hand-rolled
+ * wrapper is refused), and production additionally requires encrypted
+ * persistent storage, production service configuration and a
+ * google-maps provider — a development fixture can never serve a
+ * production dispatch, however it is wrapped.
+ *
+ * Duplicate detection (APEX-030 round 4): the account+intake_key
+ * identity is durably RESERVED in its own transaction before any
+ * quote exists, then quote + hold + outbox + registry completion
+ * commit in ONE serialised transaction (ApexService.commitDispatch).
+ * Two DispatchService instances sharing one store, a same-key retry
+ * after an interruption, and a retry after restart therefore produce
+ * exactly one quote/hold/outbox entry; the loser/retry reconciles to
+ * the original dispatch. A different key is a legitimate new job.
  */
-import { randomUUID } from 'node:crypto';
 import { evaluateAutoConfirm } from '../../../core/src/quote.js';
 import { ApexError } from '../auth/errors.js';
+import { Environment, resolveEffectiveEnvironment } from '../feature-flags.js';
 import {
   buildMakeQuoteLogPayload,
   normalizeDispatchIntake,
 } from '../integrations/contracts.js';
-import { validateAppointment } from './apex-service.js';
+import { etaServiceConfiguration } from '../routing/eta-service.js';
+import { apexServiceStore, validateAppointment } from './apex-service.js';
+import { evaluateDispatchGates } from './booking-gates.js';
+
+export { evaluateDispatchGates };
 
 const INTAKE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
+
+// Internal composition registry (not exported from the package index):
+// maps a real DispatchService to the exact service/store/ETA service
+// and verified environment it was composed with, so the HTTP handler
+// and application factory can refuse mismatched/fixture compositions.
+const dispatchMeta = new WeakMap();
+export function dispatchConfiguration(dispatchService) {
+  if (
+    dispatchService === null ||
+    (typeof dispatchService !== 'object' && typeof dispatchService !== 'function')
+  ) {
+    return null;
+  }
+  return dispatchMeta.get(dispatchService) ?? null;
+}
 
 function fail(code, message, status = 422) {
   throw new ApexError(code, message, { status });
 }
 
-function outwardOf(postcode) {
-  if (typeof postcode !== 'string') return null;
-  const compact = postcode.replace(/\s+/g, '').toUpperCase();
-  const match = /^([A-Z]{1,2}\d[A-Z\d]?)(?:\d[A-Z]{2})?$/.exec(compact);
-  return match ? match[1] : null;
-}
-
-function localParts(instantMs, timeZone) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: timeZone || 'Europe/London',
-    weekday: 'short',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(instantMs));
-  const get = (type) => parts.find((part) => part.type === type)?.value;
-  const weekday = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }[get('weekday')];
-  return {
-    weekday,
-    dateKey: `${get('year')}-${get('month')}-${get('day')}`,
-    minutes: Number(get('hour')) * 60 + Number(get('minute')),
-  };
-}
-
-function timeToMinutes(value) {
-  const match = typeof value === 'string' ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value) : null;
-  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
-}
-
-/**
- * Booking gates (APEX-026). Pure: settings + appointment + ETA + the
- * account's existing appointment instants in, named gate results out.
- * Unknown is never treated as pass: no settings, or a centre+radius
- * area with no distance evidence, fails closed to a hold.
- */
-export function evaluateDispatchGates({
-  settings = null,
-  appointment,
-  sitePostcode = null,
-  eta = null,
-  existingAppointmentStartsAt = [],
-  customer = {},
-  now = new Date(),
-} = {}) {
-  const reasons = [];
-  const gates = {
-    autoConfirmEnabled: settings?.autoConfirmEnabled === true,
-    withinServiceArea: false,
-    scheduleAvailable: false,
-    capacityAvailable: false,
-    customerContactPresent: Boolean(customer?.email || customer?.phone),
-    travelFeasible: false,
-  };
-  if (!gates.customerContactPresent) {
-    reasons.push('No customer email or phone: add contact details before this can be confirmed or sent.');
-  }
-  if (!settings) {
-    reasons.push('No settings saved yet: set your service area, hours and capacity in Settings so Apex can check this job.');
-    return { gates, reasons };
-  }
-
-  const outward = outwardOf(sitePostcode);
-  const area = settings.serviceArea ?? {};
-  if (Array.isArray(area.outwardPostcodes) && area.outwardPostcodes.length > 0) {
-    gates.withinServiceArea = outward !== null && area.outwardPostcodes.includes(outward);
-    if (!gates.withinServiceArea) {
-      reasons.push(
-        outward
-          ? `${outward} is outside your service area (${area.outwardPostcodes.join(', ')}).`
-          : 'No site postcode: add one so Apex can check the job is in your service area.',
-      );
-    }
-  } else if (area.centrePostcode && area.radiusMiles) {
-    // Centre+radius needs a real distance from the centre; the ETA leg
-    // measures from base/previous job, not the centre, so it cannot
-    // prove this gate. Fail closed to a hold, honestly.
-    reasons.push('Service area is centre + radius: distance from your centre is not proven yet, so this is held for your check.');
-  } else {
-    reasons.push('No service area set: add outward postcodes or a centre postcode with a radius in Settings.');
-  }
-
-  const startMs = Date.parse(appointment.startsAt);
-  const local = localParts(startMs, appointment.timeZone);
-  const schedule = settings.schedule ?? {};
-  const slotMinutes = schedule.slotDurationMinutes ?? 60;
-  const startMinute = timeToMinutes(schedule.startTime);
-  const endMinute = timeToMinutes(schedule.endTime);
-  gates.scheduleAvailable =
-    Array.isArray(schedule.workingDays) &&
-    schedule.workingDays.includes(local.weekday) &&
-    startMinute !== null &&
-    endMinute !== null &&
-    local.minutes >= startMinute &&
-    local.minutes + slotMinutes <= endMinute;
-  if (!gates.scheduleAvailable) {
-    reasons.push('That appointment is outside your working days/hours, or the slot would run past your finish time.');
-  }
-
-  const capacity = settings.capacity ?? {};
-  const sameDay = existingAppointmentStartsAt.filter((iso) => {
-    const ms = Date.parse(iso);
-    return Number.isFinite(ms) && localParts(ms, appointment.timeZone).dateKey === local.dateKey;
-  });
-  const overlapping = existingAppointmentStartsAt.filter((iso) => {
-    const ms = Date.parse(iso);
-    return Number.isFinite(ms) && Math.abs(ms - startMs) < slotMinutes * 60_000;
-  });
-  gates.capacityAvailable =
-    Number.isInteger(capacity.maxJobsPerDay) &&
-    sameDay.length < capacity.maxJobsPerDay &&
-    overlapping.length < (capacity.maxConcurrentJobs ?? capacity.maxOperatives ?? 1);
-  if (!gates.capacityAvailable) {
-    reasons.push('No capacity left that day/at that time under your Settings limits.');
-  }
-
-  if (eta && Number.isFinite(eta.durationSeconds)) {
-    const bufferMs = (schedule.bufferMinutes ?? 0) * 60_000;
-    gates.travelFeasible = now.getTime() + eta.durationSeconds * 1000 + bufferMs <= startMs;
-    if (!gates.travelFeasible) {
-      reasons.push('Travel time plus your buffer does not fit before that appointment time.');
-    }
-  } else {
-    reasons.push('No travel time proven yet (no origin/route), so the travel gap cannot be checked.');
-  }
-
-  return { gates, reasons };
+function unsafeConfig(message) {
+  return new ApexError('UNSAFE_CONFIGURATION', message, { status: 500 });
 }
 
 export class DispatchService {
@@ -173,39 +81,140 @@ export class DispatchService {
   #store;
   #etaService;
   #now;
-  #locks = new Map();
+  #environment;
+  #configuration;
 
-  constructor({ service, store, etaService = null, now = () => new Date() } = {}) {
+  constructor(options = {}) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw unsafeConfig('DispatchService options must be an object.');
+    }
+    for (const key of Object.keys(options)) {
+      if (!['service', 'store', 'etaService', 'now', 'environment'].includes(key)) {
+        throw unsafeConfig(
+          `Unknown DispatchService option "${key}"; refusing to ignore configuration.`,
+        );
+      }
+    }
+    const {
+      service,
+      store,
+      etaService = null,
+      now = () => new Date(),
+      environment = undefined,
+    } = options;
     if (!service || typeof service.createQuoteRecord !== 'function') {
       throw new TypeError('DispatchService requires an ApexService.');
     }
     if (!store || typeof store.transact !== 'function' || typeof store.read !== 'function') {
       throw new TypeError('DispatchService requires the secure store (shared with ApexService).');
     }
-    if (etaService !== null && typeof etaService.getRouteEta !== 'function') {
-      throw new TypeError('etaService must come from createEtaService (getRouteEta/geocode).');
+    if (typeof now !== 'function') {
+      throw unsafeConfig('now must be a function.');
+    }
+    // The dispatch store must be the very store the service persists
+    // to; otherwise reservation/quote/hold/outbox cannot commit
+    // atomically together.
+    const serviceStore = apexServiceStore(service);
+    if (serviceStore === null) {
+      throw unsafeConfig(
+        'DispatchService requires a real ApexService (verified composition); refusing an unverified service object.',
+      );
+    }
+    if (serviceStore !== store) {
+      throw unsafeConfig(
+        'DispatchService store does not match the ApexService store; compose dispatch on the same store so intake commits atomically.',
+      );
+    }
+    const etaMeta = etaService === null ? null : etaServiceConfiguration(etaService);
+    if (etaService !== null && etaMeta === null) {
+      throw unsafeConfig(
+        'etaService must come from createEtaService (verified environment/provider); hand-rolled or wrapped providers are refused.',
+      );
+    }
+    const serviceConfig = service.configuration;
+    const serviceEnvironment = serviceConfig?.environment ?? null;
+    // One verified environment: explicit option wins, then the ETA
+    // service's, then the service's, then the production-safe default.
+    const effectiveEnvironment =
+      environment !== undefined
+        ? resolveEffectiveEnvironment({ environment })
+        : (etaMeta?.environment ??
+          serviceEnvironment ??
+          resolveEffectiveEnvironment({}));
+    if (serviceEnvironment === null) {
+      throw unsafeConfig(
+        'DispatchService requires an ApexService that names its environment; compose service, store, dispatch and provider under one verified environment.',
+      );
+    }
+    if (serviceEnvironment !== effectiveEnvironment) {
+      throw unsafeConfig(
+        `Environment mismatch: dispatch is "${effectiveEnvironment}" but the service is "${serviceEnvironment}". Compose both for the same environment; refusing to start.`,
+      );
+    }
+    if (etaMeta && etaMeta.environment !== effectiveEnvironment) {
+      throw unsafeConfig(
+        `Environment mismatch: dispatch is "${effectiveEnvironment}" but the ETA service is "${etaMeta.environment}"` +
+          (etaMeta.isFixtureProvider ? ' (development fixture provider)' : '') +
+          '. A fixture/mismatched provider can never serve another environment; refusing to start.',
+      );
+    }
+    if (effectiveEnvironment === Environment.PRODUCTION) {
+      if (etaMeta && (etaMeta.isFixtureProvider || etaMeta.providerKind !== 'google-maps')) {
+        throw unsafeConfig(
+          'Production dispatch requires the Google Maps ETA provider; fixture/unverified routing is refused.',
+        );
+      }
+      const productionSafe =
+        store.persistentEncrypted === true &&
+        serviceConfig?.storePersistentEncrypted === true &&
+        Number.isInteger(serviceConfig?.scryptN) &&
+        serviceConfig.scryptN >= 32768 &&
+        Number.isInteger(serviceConfig?.loginRateLimit?.maxAttempts) &&
+        serviceConfig.loginRateLimit.maxAttempts <= 10 &&
+        Number.isFinite(serviceConfig?.loginRateLimit?.windowMs) &&
+        serviceConfig.loginRateLimit.windowMs >= 60 * 1000;
+      if (!productionSafe) {
+        throw unsafeConfig(
+          'Production dispatch requires a production-configured service on encrypted persistent storage (never in-memory, scrypt N>=32768, strict login rate limiting); refusing to start.',
+        );
+      }
     }
     this.#service = service;
     this.#store = store;
     this.#etaService = etaService;
     this.#now = now;
+    this.#environment = effectiveEnvironment;
+    this.#configuration = Object.freeze({
+      environment: effectiveEnvironment,
+      etaConfigured: etaService !== null,
+      etaProviderKind: etaMeta?.providerKind ?? null,
+      etaIsFixtureProvider: etaMeta?.isFixtureProvider === true,
+      storePersistentEncrypted: store.persistentEncrypted === true,
+      serviceEnvironment,
+    });
+    dispatchMeta.set(
+      this,
+      Object.freeze({
+        service,
+        store,
+        etaService,
+        environment: effectiveEnvironment,
+        configuration: this.#configuration,
+      }),
+    );
   }
 
-  async #withLock(key, fn) {
-    const prior = this.#locks.get(key) ?? Promise.resolve();
-    let release;
-    const current = new Promise((resolve) => { release = resolve; });
-    this.#locks.set(key, prior.then(() => current));
-    await prior;
-    try {
-      return await fn();
-    } finally {
-      release();
-    }
+  get environment() {
+    return this.#environment;
+  }
+
+  /** Non-secret composition summary for handler/factory checks. */
+  get configuration() {
+    return this.#configuration;
   }
 
   async submitDispatch(principal, input = {}) {
-    if (!principal?.accountId) fail('UNAUTHENTICATED', 'Sign in first.', 401);
+    if (!principal?.accountId) fail('UNAUTHICATED', 'Sign in first.', 401);
     if (input === null || typeof input !== 'object' || Array.isArray(input)) {
       fail('INVALID_INPUT', 'Dispatch must be an object.');
     }
@@ -218,201 +227,301 @@ export class DispatchService {
     }
     const intake = normalizeDispatchIntake(input);
     const registryKey = `${principal.accountId}:${intakeKey}`;
-    return this.#withLock(registryKey, async () => {
-      const existing = await this.#store.read(
-        (state) => state.dispatches?.[registryKey] ?? null,
-      );
-      if (existing) {
-        return { duplicate: true, reconciled: true, dispatch: structuredClone(existing.result) };
-      }
-      const result = await this.#submitOnce(principal, input, intake, intakeKey);
-      await this.#store.transact((state) => {
-        state.dispatches ??= {};
-        state.dispatches[registryKey] = {
-          accountId: principal.accountId,
-          intakeKey,
-          quoteId: result.quote.id,
-          branch: result.branch,
-          createdAt: this.#now().toISOString(),
-          result: structuredClone(result),
-        };
-      });
-      return { duplicate: false, dispatch: result };
-    });
-  }
-
-  async #submitOnce(principal, input, intake, intakeKey) {
-    const jobInput = input.job ?? {};
-    const appointment = validateAppointment(jobInput.appointmentAt ?? input.appointmentAt, {
-      now: this.#now(),
-      timeZone: jobInput.appointmentTimeZone ?? jobInput.timeZone ?? input.appointmentTimeZone ?? null,
-    });
-    const branch = appointment.valid ? 'pending-review' : 'hold';
-
-    // APEX-029: invalid/missing/past appointment => NO Maps call at all.
-    let eta = null;
-    let geocode = null;
-    let etaIssue = null;
-    if (appointment.valid) {
-      const origin = input.origin ?? (input.originAddress ? { address: input.originAddress } : null);
-      const destinationAddress = [jobInput.siteAddress, jobInput.sitePostcode]
-        .filter(Boolean)
-        .join(', ');
-      if (!this.#etaService) {
-        etaIssue = { code: 'ROUTING_NOT_CONFIGURED', message: 'Maps routing is not switched on yet, so no travel time is shown. Nothing has been invented.' };
-      } else if (!origin || !destinationAddress) {
-        etaIssue = { code: 'ROUTE_INPUT_MISSING', message: 'Add a base/previous-job address and the site address to get travel time.' };
-      } else {
-        try {
-          geocode = await this.#etaService.geocode(destinationAddress);
-          eta = await this.#etaService.getRouteEta({
-            origin,
-            destination: geocode?.location
-              ? { lat: geocode.location.lat, lng: geocode.location.lng }
-              : { address: destinationAddress },
-            departureTime: this.#now(),
-          });
-        } catch (error) {
-          // Honest failure state (APEX-022/025): quote still lands in
-          // Pending Review, ETA is null with the typed reason.
-          eta = null;
-          geocode = null;
-          etaIssue = {
-            code: error?.code ?? 'ROUTING_FAILED',
-            message: 'Travel time could not be worked out for that address. Check the site address; no ETA has been invented.',
-          };
-        }
-      }
-    }
-
-    const { quote } = await this.#service.createQuoteRecord(principal, {
+    const quoteInput = {
       customer: input.customer ?? {},
       job: {
-        trade: jobInput.trade,
+        trade: input.job?.trade,
         summary: intake.summary,
-        siteAddress: jobInput.siteAddress,
-        sitePostcode: jobInput.sitePostcode,
-        appointmentAt: jobInput.appointmentAt ?? input.appointmentAt,
-        appointmentTimeZone: jobInput.appointmentTimeZone ?? jobInput.timeZone ?? input.appointmentTimeZone,
-        photoFilename: jobInput.photoFilename,
+        siteAddress: input.job?.siteAddress,
+        sitePostcode: input.job?.sitePostcode,
+        appointmentAt: input.job?.appointmentAt ?? input.appointmentAt,
+        appointmentTimeZone:
+          input.job?.appointmentTimeZone ??
+          input.job?.timeZone ??
+          input.appointmentTimeZone,
+        photoFilename: input.job?.photoFilename,
       },
       lines: Array.isArray(input.lines) ? input.lines : [],
-    });
+    };
+    // Validate before reserving so a malformed submission cannot leave
+    // a poisoned reservation; a corrected same-key retry still works.
+    this.#service.validateQuoteInput(quoteInput);
 
-    const { settings } = await this.#service.getSettings(principal);
-    const existingStarts = await this.#store.read((state) =>
-      Object.values(state.quotes)
-        .filter((record) => record.accountId === principal.accountId && record.id !== quote.id)
-        .map((record) => record.appointment?.startsAt)
-        .filter(Boolean),
-    );
+    // Durable reservation of the unique account+intake identity. A
+    // completed identity reconciles immediately; a reserved identity
+    // (interruption/restart/concurrent instance) resumes from the
+    // STORED submission, never from a possibly-different retry body.
+    const reservation = await this.#service.reserveDispatch(principal, {
+      registryKey,
+      intakeKey,
+      reservation: {
+        source: intake.source,
+        quoteInput,
+        origin: input.origin ?? null,
+        originAddress: input.originAddress ?? null,
+        customer: input.customer ?? {},
+      },
+    });
+    if (reservation.status === 'completed') {
+      return { duplicate: true, reconciled: true, dispatch: reservation.dispatch };
+    }
+    const stored = reservation.reservation;
+    const storedInput = {
+      customer: stored.customer ?? {},
+      job: stored.quoteInput.job ?? {},
+      origin: stored.origin ?? null,
+      originAddress: stored.originAddress ?? null,
+    };
+    const routing = await this.#route(storedInput);
+    const committed = await this.#service.commitDispatch(principal, {
+      registryKey,
+      intakeKey,
+      finalize: ({ quote, appointment, settings, existingAppointmentStartsAt }) =>
+        this.#planCommit({
+          principal,
+          intakeKey,
+          source: stored.source,
+          storedInput,
+          appointment,
+          settings,
+          existingAppointmentStartsAt,
+          routing,
+          quote,
+        }),
+    });
+    return committed;
+  }
+
+  /**
+   * Geocode + ETA with an honest routing log (APEX-025/027): records
+   * what was actually attempted and each stage's outcome. Invalid
+   * appointment, unconfigured routing and missing origin/destination
+   * attempt nothing; a failed geocode attempts no route; a failed
+   * route keeps the successful geocode.
+   */
+  async #route(storedInput) {
+    const jobInput = storedInput.job ?? {};
+    const appointment = validateAppointment(jobInput.appointmentAt, {
+      now: this.#now(),
+      timeZone: jobInput.appointmentTimeZone ?? null,
+    });
+    const log = {
+      attempted: false,
+      outcome: 'not-attempted',
+      provider: null,
+      reasonCode: null,
+      geocodeAttempted: false,
+      geocodeOutcome: 'not-attempted',
+      routeAttempted: false,
+      routeOutcome: 'not-attempted',
+    };
+    if (!appointment.valid) {
+      // APEX-029: invalid/missing/past appointment => NO Maps call.
+      log.reasonCode = appointment.issues[0]?.code ?? 'APPOINTMENT_INVALID';
+      return { appointment, eta: null, geocode: null, etaIssue: null, routingLog: log };
+    }
+    const origin =
+      storedInput.origin ??
+      (storedInput.originAddress ? { address: storedInput.originAddress } : null);
+    const destinationAddress = [jobInput.siteAddress, jobInput.sitePostcode]
+      .filter(Boolean)
+      .join(', ');
+    if (!this.#etaService) {
+      log.reasonCode = 'ROUTING_NOT_CONFIGURED';
+      return {
+        appointment,
+        eta: null,
+        geocode: null,
+        etaIssue: {
+          code: 'ROUTING_NOT_CONFIGURED',
+          message:
+            'Maps routing is not switched on yet, so no travel time is shown. Nothing has been invented.',
+        },
+        routingLog: log,
+      };
+    }
+    if (!origin || !destinationAddress) {
+      log.reasonCode = 'ROUTE_INPUT_MISSING';
+      return {
+        appointment,
+        eta: null,
+        geocode: null,
+        etaIssue: {
+          code: 'ROUTE_INPUT_MISSING',
+          message: 'Add a base/previous-job address and the site address to get travel time.',
+        },
+        routingLog: log,
+      };
+    }
+    let geocode = null;
+    log.attempted = true;
+    log.geocodeAttempted = true;
+    try {
+      geocode = await this.#etaService.geocode(destinationAddress);
+      log.geocodeOutcome = 'succeeded';
+      log.provider = geocode?.provider ?? log.provider;
+    } catch (error) {
+      log.geocodeOutcome = 'failed';
+      log.outcome = 'failed';
+      log.reasonCode = error?.code ?? 'ROUTING_FAILED';
+      return {
+        appointment,
+        eta: null,
+        geocode: null,
+        etaIssue: {
+          code: log.reasonCode,
+          message:
+            'Travel time could not be worked out for that address. Check the site address; no ETA has been invented.',
+        },
+        routingLog: log,
+      };
+    }
+    log.routeAttempted = true;
+    try {
+      const eta = await this.#etaService.getRouteEta({
+        origin,
+        destination: geocode?.location
+          ? { lat: geocode.location.lat, lng: geocode.location.lng }
+          : { address: destinationAddress },
+        departureTime: this.#now(),
+      });
+      log.routeOutcome = 'succeeded';
+      log.outcome = 'succeeded';
+      log.provider = eta?.provider ?? log.provider;
+      return { appointment, eta, geocode, etaIssue: null, routingLog: log };
+    } catch (error) {
+      log.routeOutcome = 'failed';
+      log.outcome = 'failed';
+      log.reasonCode = error?.code ?? 'ROUTING_FAILED';
+      return {
+        appointment,
+        eta: null,
+        geocode,
+        etaIssue: {
+          code: log.reasonCode,
+          message:
+            'Travel time could not be worked out for that address. Check the site address; no ETA has been invented.',
+        },
+        routingLog: log,
+      };
+    }
+  }
+
+  /** Build the atomic commit plan inside the store transaction. */
+  #planCommit({
+    principal,
+    intakeKey,
+    source,
+    storedInput,
+    appointment,
+    settings,
+    existingAppointmentStartsAt,
+    routing,
+    quote,
+  }) {
+    const { eta, geocode, etaIssue, routingLog } = routing;
+    const branch = appointment.valid ? 'pending-review' : 'hold';
     const gateResult = appointment.valid
       ? evaluateDispatchGates({
           settings,
           appointment,
-          sitePostcode: jobInput.sitePostcode,
+          sitePostcode: storedInput.job?.sitePostcode,
           eta,
-          existingAppointmentStartsAt: existingStarts,
-          customer: input.customer ?? {},
+          existingAppointmentStartsAt,
+          customer: storedInput.customer ?? {},
           now: this.#now(),
         })
       : { gates: null, reasons: appointment.issues.map((issue) => issue.message) };
-
-    // A gate failure on a valid appointment creates a provisional hold
-    // (never a booking, never a customer message from dispatch).
-    let hold = null;
     const gatesPass =
       gateResult.gates !== null &&
       Object.entries(gateResult.gates)
         .filter(([name]) => name !== 'autoConfirmEnabled')
         .every(([, value]) => value === true);
+    let holdPlan = null;
     if (appointment.valid && !gatesPass) {
       const slotMinutes = settings?.schedule?.slotDurationMinutes ?? 60;
       const startsAt = appointment.startsAt;
       const endsAt = new Date(Date.parse(startsAt) + slotMinutes * 60_000).toISOString();
-      const created = await this.#service.createHoldRecord(principal, {
-        quoteId: quote.id,
+      holdPlan = {
         slot: { startsAt, endsAt },
         idempotencyKey: `dispatch-hold-${intakeKey}`.slice(0, 128),
-      });
-      hold = created.hold;
+        // Evidence confirm will recheck against current settings/slot.
+        gateSnapshot: {
+          source: 'dispatch',
+          gates: gateResult.gates,
+          gateReasons: gateResult.reasons,
+          sitePostcode: storedInput.job?.sitePostcode ?? null,
+          appointmentTimeZone: appointment.timeZone ?? null,
+          eta: eta
+            ? {
+                provider: eta.provider ?? null,
+                durationSeconds: eta.durationSeconds,
+                departureTime: eta.departureTime ?? null,
+                estimatedArrivalTime: eta.estimatedArrivalTime ?? null,
+              }
+            : null,
+          etaIssueCode: etaIssue?.code ?? null,
+          evaluatedAt: this.#now().toISOString(),
+        },
+      };
     }
-
     const autoConfirm = appointment.valid
-      ? evaluateAutoConfirm(
-          { status: quote.status, lines: quote.lines },
-          gateResult.gates ?? {},
-        )
+      ? evaluateAutoConfirm({ status: quote.status, lines: quote.lines }, gateResult.gates ?? {})
       : { eligible: false, reasons: gateResult.reasons };
-
-    // Make quote-log enqueue (delivery is the outbox worker's job).
     const payload = buildMakeQuoteLogPayload({
       quote,
       intakeKey,
       branch,
       appointmentIssues: appointment.issues,
+      routingLog,
     });
-    const outboxId = await this.#store.transact((state) => {
-      const dedupeKey = `make-quote-log:${principal.accountId}:${intakeKey}`;
-      const existingEntry = Object.values(state.outbox).find(
-        (entry) => entry.dedupeKey === dedupeKey,
-      );
-      if (existingEntry) return existingEntry.id;
-      const entry = {
-        id: `out_${randomUUID()}`,
-        accountId: principal.accountId,
-        dedupeKey,
-        kind: 'make-quote-log',
-        entityId: quote.id,
-        payload,
-        status: 'pending',
-        attempts: 0,
-        createdAt: this.#now().toISOString(),
-        lastAttemptAt: null,
-        deliveredAt: null,
-      };
-      state.outbox[entry.id] = entry;
-      return entry.id;
-    });
-
     return {
-      intakeKey,
-      source: intake.source,
-      branch,
-      quote,
-      appointment,
-      eta: eta
-        ? {
-            provider: eta.provider,
-            durationSeconds: eta.durationSeconds,
-            staticDurationSeconds: eta.staticDurationSeconds,
-            trafficDelaySeconds: eta.trafficDelaySeconds,
-            distanceMeters: eta.distanceMeters,
-            departureTime: eta.departureTime,
-            estimatedArrivalTime: eta.estimatedArrivalTime,
-            routeGeometry: eta.routeGeometry ?? null,
-            attribution: eta.attribution ?? null,
-          }
-        : null,
-      geocode: geocode
-        ? {
-            provider: geocode.provider,
-            formattedAddress: geocode.formattedAddress ?? null,
-            location: geocode.location ?? null,
-            attribution: geocode.attribution ?? null,
-          }
-        : null,
-      etaIssue,
-      gates: gateResult.gates,
-      gateReasons: gateResult.reasons,
-      hold,
-      autoConfirmEligible: autoConfirm.eligible,
-      autoConfirmReasons: autoConfirm.reasons,
-      // Dispatch itself never sends/confirms/books anything.
-      customerSend: false,
-      calendarEvent: false,
-      mapsCallMade: branch !== 'hold' && this.#etaService !== null && etaIssue?.code !== 'ROUTE_INPUT_MISSING' && etaIssue?.code !== 'ROUTING_NOT_CONFIGURED',
-      outbox: { id: outboxId, kind: 'make-quote-log', status: 'pending' },
+      hold: holdPlan,
+      outbox: {
+        dedupeKey: `make-quote-log:${principal.accountId}:${intakeKey}`,
+        kind: 'make-quote-log',
+        payload,
+      },
+      buildResult: ({ quote: committedQuote, hold, outboxId }) => ({
+        intakeKey,
+        source,
+        branch,
+        quote: committedQuote,
+        appointment,
+        eta: eta
+          ? {
+              provider: eta.provider,
+              durationSeconds: eta.durationSeconds,
+              staticDurationSeconds: eta.staticDurationSeconds,
+              trafficDelaySeconds: eta.trafficDelaySeconds,
+              distanceMeters: eta.distanceMeters,
+              departureTime: eta.departureTime,
+              estimatedArrivalTime: eta.estimatedArrivalTime,
+              routeGeometry: eta.routeGeometry ?? null,
+              attribution: eta.attribution ?? null,
+            }
+          : null,
+        geocode: geocode
+          ? {
+              provider: geocode.provider,
+              formattedAddress: geocode.formattedAddress ?? null,
+              location: geocode.location ?? null,
+              attribution: geocode.attribution ?? null,
+            }
+          : null,
+        etaIssue,
+        routing: routingLog,
+        gates: gateResult.gates,
+        gateReasons: gateResult.reasons,
+        hold,
+        autoConfirmEligible: autoConfirm.eligible,
+        autoConfirmReasons: autoConfirm.reasons,
+        // Dispatch itself never sends/confirms/books anything.
+        customerSend: false,
+        calendarEvent: false,
+        mapsCallMade: routingLog.attempted === true,
+        outbox: { id: outboxId, kind: 'make-quote-log', status: 'pending' },
+      }),
     };
   }
 }

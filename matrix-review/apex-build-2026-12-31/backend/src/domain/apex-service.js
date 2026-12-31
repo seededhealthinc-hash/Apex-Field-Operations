@@ -36,9 +36,20 @@ import {
 } from '../auth/passwords.js';
 import { RateLimiter } from '../auth/rate-limit.js';
 import { Environment, resolveEffectiveEnvironment } from '../feature-flags.js';
+import { evaluateDispatchGates } from './booking-gates.js';
 
 export const Role = Object.freeze({ OWNER: 'owner', OPERATIVE: 'operative' });
 export const MAX_USERS_PER_ACCOUNT = 5; // Apex serves 1-5 operatives.
+
+// Round 4 (APEX-014): internal composition registry mapping a real
+// ApexService to the exact store it was built on, so HTTP/dispatch
+// composition can verify service+store+dispatch+provider belong to
+// one verified environment. Not exported from the package index.
+const apexServiceStores = new WeakMap();
+export function apexServiceStore(service) {
+  if (service === null || (typeof service !== 'object' && typeof service !== 'function')) return null;
+  return apexServiceStores.get(service) ?? null;
+}
 export const SESSION_POLICY = Object.freeze({
   absoluteMs: 14 * 24 * 60 * 60 * 1000,
   idleMs: 48 * 60 * 60 * 1000,
@@ -482,6 +493,7 @@ export class ApexService {
       );
     }
     this.#store = store;
+    apexServiceStores.set(this, store);
     // Round 3 (APEX-014): non-secret configuration summary so the HTTP
     // composition can verify a production handler is not paired with a
     // non-production service. No keys/tokens are exposed.
@@ -1053,81 +1065,201 @@ export class ApexService {
 
   // ---- Quotes & decisions (APEX-015/016) ----
 
+  /**
+   * Validate a quote input without persisting anything (APEX-030
+   * round 4): dispatch pre-validates before reserving its intake
+   * identity, so an invalid submission never leaves a poisoned
+   * reservation that a same-key retry cannot complete.
+   */
+  validateQuoteInput(input = {}) {
+    prepareQuoteInput(input, this.#now());
+    return true;
+  }
+
   async createQuoteRecord(principal, input = {}) {
-    requireObject(input, 'Quote');
-    rejectForbiddenFields(
-      input,
-      ['accountId', 'status', 'totalPence', 'decisionState', 'customerSends', 'webhookUrl'],
-      'Quote',
-    );
-    const customerInput = requireObject(input.customer ?? {}, 'Customer');
-    const customer = {
-      name: cleanString(customerInput.name, { label: 'Customer name', max: 120, required: true }),
-      email: customerInput.email ? normalizeEmail(customerInput.email) : null,
-      phone: cleanString(customerInput.phone, { label: 'Customer phone', max: 32 }),
-    };
-    const jobInput = requireObject(input.job ?? {}, 'Job');
-    const job = {
-      trade: cleanString(jobInput.trade, { label: 'Trade', max: 80 }),
-      summary: cleanString(jobInput.summary, { label: 'Job summary', max: 2000, required: true }),
-      siteAddress: cleanString(jobInput.siteAddress, { label: 'Site address', max: 300 }),
-      sitePostcode: cleanString(jobInput.sitePostcode, { label: 'Site postcode', max: 12 }),
-      appointmentAt: cleanString(jobInput.appointmentAt, { label: 'Appointment time', max: 96 }),
-      appointmentTimeZone: cleanString(
-        jobInput.appointmentTimeZone ?? jobInput.timeZone ?? jobInput.timezone,
-        { label: 'Appointment timezone', max: 64 },
-      ),
-      photoFilename: cleanString(jobInput.photoFilename, { label: 'Photo filename', max: 200 }),
-    };
-    // APEX-029 (round 2): strict appointment validation — real calendar
-    // date, explicit offset or valid IANA zone, strictly future. A
-    // missing/invalid/past appointment never blocks the quote reaching
-    // Pending Review, but it is flagged with an actionable reason,
-    // approval of a present-but-invalid appointment is blocked, and no
-    // Calendar/Maps effect may be enqueued for it until it is fixed.
-    const appointment = validateAppointment(job.appointmentAt, {
-      now: this.#now(),
-      timeZone: job.appointmentTimeZone,
-    });
-    if (!Array.isArray(input.lines)) {
-      fail('INVALID_INPUT', 'Quote lines must be a list.', 422);
-    }
+    const prepared = prepareQuoteInput(input, this.#now());
     const id = `qte_${randomUUID()}`;
-    let quote;
-    try {
-      quote = createQuote({ id, customerId: null, lines: input.lines });
-    } catch (error) {
-      fail('QUOTE_INVALID', error.message, 422);
-    }
     const at = this.#nowIso();
     return this.#store.transact((state) => {
-      const record = {
-        id,
+      const record = createQuoteRecordInState(state, principal, prepared, { id, at });
+      return { quote: quoteDetail(record, principal) };
+    });
+  }
+
+  /**
+   * APEX-030 round 4: durably reserve the unique account+intake
+   * identity BEFORE any quote/hold/outbox exists. The reservation
+   * (with the full normalised submission and a preallocated quote id)
+   * is committed in its own transaction, so an interruption after
+   * this point is resumable by a same-key retry — including from a
+   * different DispatchService instance sharing the store, or after a
+   * restart — and can never create a second quote. A completed
+   * identity returns the original result.
+   */
+  async reserveDispatch(principal, { registryKey, intakeKey, reservation } = {}) {
+    const at = this.#nowIso();
+    return this.#store.transact((state) => {
+      state.dispatches ??= {};
+      const existing = state.dispatches[registryKey];
+      if (existing) {
+        if (existing.accountId !== principal.accountId) {
+          fail('NOT_FOUND', 'Dispatch not found.', 404);
+        }
+        if (existing.status === 'completed' || existing.result) {
+          return {
+            status: 'completed',
+            quoteId: existing.quoteId,
+            dispatch: structuredClone(existing.result),
+          };
+        }
+        return {
+          status: 'reserved',
+          quoteId: existing.quoteId,
+          reservation: structuredClone(existing.reservation),
+          resumed: true,
+        };
+      }
+      const entry = {
         accountId: principal.accountId,
-        createdBy: principal.userId,
-        customer,
-        job,
-        appointmentValid: appointment.valid,
-        appointment: structuredClone(appointment),
-        quote: structuredClone(quote),
-        decisionState: structuredClone(createDecisionState({ quoteId: id })),
-        // Creator reviewed version 1 by entering it; everyone else must
-        // open the quote (getQuote) or carry the reviewed version.
-        reviewedVersionByUser: { [principal.userId]: quote.version },
-        version: 1,
+        intakeKey,
+        status: 'reserved',
+        quoteId: `qte_${randomUUID()}`,
+        branch: null,
         createdAt: at,
         updatedAt: at,
+        reservation: structuredClone(reservation),
+        result: null,
       };
-      state.quotes[id] = record;
+      state.dispatches[registryKey] = entry;
       audit(state, {
         accountId: principal.accountId,
         actorUserId: principal.userId,
-        action: 'quote.created',
-        entityId: id,
+        action: 'dispatch.reserved',
+        entityId: entry.quoteId,
         outcome: 'applied',
         at,
       });
-      return { quote: quoteDetail(record, principal) };
+      return {
+        status: 'reserved',
+        quoteId: entry.quoteId,
+        reservation: structuredClone(entry.reservation),
+        resumed: false,
+      };
+    });
+  }
+
+  /**
+   * APEX-030 round 4: commit quote + provisional hold + outbox entry
+   * + registry completion in ONE serialised store transaction. Two
+   * DispatchService instances racing the same intake key therefore
+   * produce exactly one quote/hold/outbox entry: the loser observes
+   * the completed registry entry inside its transaction and returns
+   * the original dispatch as a duplicate. `finalize` runs inside the
+   * transaction with the created quote, current settings and existing
+   * appointment starts, and returns the hold/outbox plan plus a
+   * result builder; if it throws, nothing in this transaction
+   * commits and the reservation stays resumable.
+   */
+  async commitDispatch(principal, { registryKey, intakeKey, finalize } = {}) {
+    if (typeof finalize !== 'function') {
+      throw new TypeError('commitDispatch requires a finalize callback.');
+    }
+    const at = this.#nowIso();
+    return this.#store.transact((state) => {
+      state.dispatches ??= {};
+      const existing = state.dispatches[registryKey];
+      if (!existing || existing.accountId !== principal.accountId) {
+        fail(
+          'DISPATCH_RESERVATION_MISSING',
+          'That dispatch was not reserved; submit it again with the same intake_key.',
+          409,
+        );
+      }
+      if (existing.status === 'completed' || existing.result) {
+        return { duplicate: true, reconciled: true, dispatch: structuredClone(existing.result) };
+      }
+      const prepared = prepareQuoteInput(existing.reservation.quoteInput, this.#now());
+      const record = createQuoteRecordInState(state, principal, prepared, {
+        id: existing.quoteId,
+        at,
+      });
+      const settings = state.settingsByAccount[principal.accountId]?.value ?? null;
+      const existingAppointmentStartsAt = Object.values(state.quotes)
+        .filter(
+          (quoteRecord) =>
+            quoteRecord.accountId === principal.accountId && quoteRecord.id !== record.id,
+        )
+        .map((quoteRecord) => quoteRecord.appointment?.startsAt)
+        .filter(Boolean);
+      const plan = finalize({
+        quote: quoteDetail(record, principal),
+        appointment: structuredClone(prepared.appointment),
+        settings: settings ? structuredClone(settings) : null,
+        existingAppointmentStartsAt,
+      });
+      let holdRecord = null;
+      if (plan?.hold) {
+        const holdId = `hold_${randomUUID()}`;
+        const hold = createHold({ id: holdId, quoteId: record.id, slot: plan.hold.slot });
+        holdRecord = {
+          id: holdId,
+          accountId: principal.accountId,
+          createdBy: principal.userId,
+          createIdempotencyKey: plan.hold.idempotencyKey ?? null,
+          hold: structuredClone(hold),
+          // Gate evidence that created this provisional hold; confirm
+          // rechecks current evidence against it (APEX-019/020/026).
+          gateSnapshot: plan.hold.gateSnapshot
+            ? structuredClone(plan.hold.gateSnapshot)
+            : null,
+          lastGateCheck: null,
+          processedTransitionIds: [],
+          version: 1,
+          createdAt: at,
+          updatedAt: at,
+        };
+        state.holds[holdId] = holdRecord;
+        audit(state, {
+          accountId: principal.accountId,
+          actorUserId: principal.userId,
+          action: 'hold.created',
+          entityId: holdId,
+          outcome: 'applied',
+          at,
+        });
+      }
+      const outboxId = plan?.outbox
+        ? enqueueOutbox(state, {
+            accountId: principal.accountId,
+            dedupeKey: plan.outbox.dedupeKey,
+            kind: plan.outbox.kind,
+            entityId: record.id,
+            payload: plan.outbox.payload,
+            at,
+          })
+        : null;
+      const result = plan.buildResult({
+        quote: quoteDetail(record, principal),
+        hold: holdRecord ? holdDetail(holdRecord) : null,
+        outboxId,
+      });
+      existing.status = 'completed';
+      existing.branch = result.branch ?? null;
+      existing.completedAt = at;
+      existing.updatedAt = at;
+      existing.result = structuredClone(result);
+      // The submission itself now lives on the quote record; the
+      // registry keeps only the identity + outcome.
+      existing.reservation = { source: existing.reservation?.source ?? null, completed: true };
+      audit(state, {
+        accountId: principal.accountId,
+        actorUserId: principal.userId,
+        action: 'dispatch.completed',
+        entityId: record.id,
+        outcome: 'applied',
+        at,
+      });
+      return { duplicate: false, dispatch: structuredClone(result) };
     });
   }
 
@@ -1427,16 +1559,29 @@ export class ApexService {
         // outcome — including the original pending customer send — so
         // a client that lost the first response learns the truth and
         // never sends twice.
-        const existingSend = Object.values(state.outbox).find(
-          (entry) =>
-            entry.accountId === principal.accountId &&
-            entry.kind === 'customer-quote-approved' &&
-            entry.entityId === record.id,
+        // Round 4 (APEX-018): the acknowledgement must be consistent
+        // with the ORIGINAL decision's effect. A replayed change/
+        // reject never claims a customer send, even if the quote was
+        // approved later by a different decision.
+        const original = record.decisionState.history.find(
+          (entry) => entry.decisionId === decisionId,
         );
+        const originalType = original?.type ?? type;
+        const existingSend =
+          originalType === 'approve'
+            ? Object.values(state.outbox).find(
+                (entry) =>
+                  entry.accountId === principal.accountId &&
+                  entry.kind === 'customer-quote-approved' &&
+                  entry.entityId === record.id,
+              )
+            : null;
         return {
           duplicate: true,
           reconciled: true,
           decisionId,
+          decisionType: originalType,
+          quoteId: record.id,
           status: record.quote.status,
           quoteVersion: currentVersion,
           reason: result.reason,
@@ -1483,6 +1628,8 @@ export class ApexService {
       return {
         applied: true,
         decisionId,
+        decisionType: type,
+        quoteId: record.id,
         status: record.quote.status,
         quoteVersion: currentVersion,
         quote: quoteDetail(record, principal),
@@ -1499,7 +1646,13 @@ export class ApexService {
 
   async createHoldRecord(principal, input = {}) {
     requireObject(input, 'Hold');
-    rejectForbiddenFields(input, ['accountId', 'status'], 'Hold');
+    // Gate evidence is server-recorded by dispatch only; a client can
+    // never supply or clear it, and there is no override flag.
+    rejectForbiddenFields(
+      input,
+      ['accountId', 'status', 'gateSnapshot', 'gateOverride', 'manualOverride', 'forceConfirm'],
+      'Hold',
+    );
     const createKey = input.idempotencyKey ?? input.createId ?? null;
     if (createKey !== null && (typeof createKey !== 'string' || !ID_RE.test(createKey))) {
       fail(
@@ -1562,6 +1715,8 @@ export class ApexService {
         createdBy: principal.userId,
         createIdempotencyKey: createKey,
         hold: structuredClone(hold),
+        gateSnapshot: null,
+        lastGateCheck: null,
         processedTransitionIds: [],
         version: 1,
         createdAt: at,
@@ -1599,7 +1754,15 @@ export class ApexService {
 
   async transitionHoldRecord(principal, holdId, input = {}) {
     requireObject(input, 'Hold decision');
-    rejectForbiddenFields(input, ['accountId', 'status'], 'Hold decision');
+    // Round 4 (APEX-019/020/026): no approved manual-override criteria
+    // exist in the requirements/docs, so no client-supplied override
+    // is accepted. A gate-failed dispatch hold confirms only when the
+    // current area/hours/travel evidence actually passes.
+    rejectForbiddenFields(
+      input,
+      ['accountId', 'status', 'gateSnapshot', 'gateOverride', 'manualOverride', 'overrideGates', 'forceConfirm'],
+      'Hold decision',
+    );
     const { transitionId, action, alternativeSlot = null } = input;
     if (typeof transitionId !== 'string' || !ID_RE.test(transitionId)) {
       fail(
@@ -1618,6 +1781,8 @@ export class ApexService {
         return {
           duplicate: true,
           reconciled: true,
+          transitionId,
+          action,
           reason: 'That hold decision was already processed; no duplicate customer send.',
           hold: holdDetail(record),
           customerSend: existingSend
@@ -1635,15 +1800,91 @@ export class ApexService {
         };
       }
       if (result.duplicate) {
-        return { duplicate: true, reason: result.reason, hold: holdDetail(record) };
+        return {
+          duplicate: true,
+          transitionId,
+          action,
+          reason: result.reason,
+          hold: holdDetail(record),
+          customerSend: null,
+        };
       }
       // APEX-019/020 rounds 2-3: booking guards are enforced
       // atomically in the same (serialised) transaction. The loser
       // stays Held, its transitionId is not consumed, and nothing is
       // enqueued. Past-slot confirmation is blocked in core via the
       // injectable now above (HOLD_SLOT_IN_PAST).
+      let gateCheck = null;
       if (action === 'confirm') {
         const bookedSlot = result.hold.slot;
+        // Round 4 (APEX-019/020/026): a dispatch-created provisional
+        // hold exists because booking gates failed. Ordinary confirm
+        // rechecks CURRENT evidence — today's settings (area/hours/
+        // capacity), the quote's site/customer, the booked slot, and
+        // the recorded travel-time evidence — and blocks with no
+        // outbox entry and the transitionId unconsumed while any
+        // gate still fails. Fixing the evidence (e.g. widening the
+        // service area/hours, offering a later slot travel fits) is
+        // the only route to confirm; there is no override.
+        if (record.gateSnapshot) {
+          const quoteForGates = state.quotes[record.hold.quoteId];
+          const gateResult = evaluateDispatchGates({
+            settings: state.settingsByAccount[principal.accountId]?.value ?? null,
+            appointment: {
+              startsAt: bookedSlot.startsAt,
+              timeZone:
+                record.gateSnapshot.appointmentTimeZone ??
+                quoteForGates?.job.appointmentTimeZone ??
+                'Europe/London',
+            },
+            sitePostcode:
+              quoteForGates?.job.sitePostcode ?? record.gateSnapshot.sitePostcode ?? null,
+            eta: record.gateSnapshot.eta ?? null,
+            existingAppointmentStartsAt: Object.values(state.holds)
+              .filter(
+                (other) =>
+                  other.id !== record.id &&
+                  other.accountId === principal.accountId &&
+                  other.hold.status === 'Confirmed',
+              )
+              .map((other) => other.hold.slot.startsAt),
+            customer: quoteForGates?.customer ?? {},
+            now: this.#now(),
+          });
+          const failedGates = Object.entries(gateResult.gates)
+            .filter(([name, value]) => name !== 'autoConfirmEnabled' && value !== true)
+            .map(([name]) => name);
+          gateCheck = {
+            gates: gateResult.gates,
+            reasons: gateResult.reasons,
+            failedGates,
+            checkedAt: at,
+            travelEvidence: record.gateSnapshot.eta
+              ? {
+                  durationSeconds: record.gateSnapshot.eta.durationSeconds,
+                  provider: record.gateSnapshot.eta.provider ?? null,
+                  evaluatedAt: record.gateSnapshot.evaluatedAt ?? null,
+                }
+              : null,
+          };
+          record.lastGateCheck = structuredClone(gateCheck);
+          if (failedGates.length > 0) {
+            return {
+              blocked: true,
+              code: 'HOLD_GATE_FAILED',
+              reason:
+                'This booking cannot be confirmed yet: ' +
+                gateResult.reasons.join(' ') +
+                ' Nothing was sent.',
+              issues: gateResult.reasons.map((message) => ({
+                code: 'BOOKING_GATE_FAILED',
+                message,
+              })),
+              gateCheck,
+              hold: holdDetail(record),
+            };
+          }
+        }
         const others = Object.values(state.holds).filter(
           (other) => other.id !== record.id && other.accountId === principal.accountId,
         );
@@ -1760,11 +2001,14 @@ export class ApexService {
       });
       return {
         applied: true,
+        transitionId,
+        action,
+        ...(gateCheck ? { gateCheck } : {}),
         hold: holdDetail(record),
         customerSend: { outboxId, status: 'pending' },
       };
     });
-    if (outcome.blocked) fail(outcome.code, outcome.reason, 409);
+    if (outcome.blocked) fail(outcome.code, outcome.reason, 409, outcome.issues);
     return outcome;
   }
 
@@ -1778,6 +2022,91 @@ export class ApexService {
     }));
   }
 }
+
+/**
+ * Normalise + validate a quote submission (customer, job, strict
+ * appointment, priced lines) without persisting. Shared by direct
+ * quote creation and dispatch reservation/commit so both enforce the
+ * identical rules. A missing/invalid/past appointment never blocks
+ * the quote reaching Pending Review, but it is flagged with an
+ * actionable reason (APEX-029).
+ */
+function prepareQuoteInput(input, now) {
+  requireObject(input, 'Quote');
+  rejectForbiddenFields(
+    input,
+    ['accountId', 'status', 'totalPence', 'decisionState', 'customerSends', 'webhookUrl'],
+    'Quote',
+  );
+  const customerInput = requireObject(input.customer ?? {}, 'Customer');
+  const customer = {
+    name: cleanString(customerInput.name, { label: 'Customer name', max: 120, required: true }),
+    email: customerInput.email ? normalizeEmail(customerInput.email) : null,
+    phone: cleanString(customerInput.phone, { label: 'Customer phone', max: 32 }),
+  };
+  const jobInput = requireObject(input.job ?? {}, 'Job');
+  const job = {
+    trade: cleanString(jobInput.trade, { label: 'Trade', max: 80 }),
+    summary: cleanString(jobInput.summary, { label: 'Job summary', max: 2000, required: true }),
+    siteAddress: cleanString(jobInput.siteAddress, { label: 'Site address', max: 300 }),
+    sitePostcode: cleanString(jobInput.sitePostcode, { label: 'Site postcode', max: 12 }),
+    appointmentAt: cleanString(jobInput.appointmentAt, { label: 'Appointment time', max: 96 }),
+    appointmentTimeZone: cleanString(
+      jobInput.appointmentTimeZone ?? jobInput.timeZone ?? jobInput.timezone,
+      { label: 'Appointment timezone', max: 64 },
+    ),
+    photoFilename: cleanString(jobInput.photoFilename, { label: 'Photo filename', max: 200 }),
+  };
+  const appointment = validateAppointment(job.appointmentAt, {
+    now,
+    timeZone: job.appointmentTimeZone,
+  });
+  if (!Array.isArray(input.lines)) {
+    fail('INVALID_INPUT', 'Quote lines must be a list.', 422);
+  }
+  try {
+    // Probe construction so invalid lines fail before any reservation.
+    createQuote({ id: 'qte_probe', customerId: null, lines: input.lines });
+  } catch (error) {
+    fail('QUOTE_INVALID', error.message, 422);
+  }
+  return { customer, job, appointment, lines: structuredClone(input.lines) };
+}
+
+function createQuoteRecordInState(state, principal, prepared, { id, at }) {
+  let quote;
+  try {
+    quote = createQuote({ id, customerId: null, lines: prepared.lines });
+  } catch (error) {
+    fail('QUOTE_INVALID', error.message, 422);
+  }
+  const record = {
+    id,
+    accountId: principal.accountId,
+    createdBy: principal.userId,
+    customer: structuredClone(prepared.customer),
+    job: structuredClone(prepared.job),
+    appointmentValid: prepared.appointment.valid,
+    appointment: structuredClone(prepared.appointment),
+    quote: structuredClone(quote),
+    decisionState: structuredClone(createDecisionState({ quoteId: id })),
+    reviewedVersionByUser: { [principal.userId]: quote.version },
+    version: 1,
+    createdAt: at,
+    updatedAt: at,
+  };
+  state.quotes[id] = record;
+  audit(state, {
+    accountId: principal.accountId,
+    actorUserId: principal.userId,
+    action: 'quote.created',
+    entityId: id,
+    outcome: 'applied',
+    at,
+  });
+  return record;
+}
+
 
 function enqueueOutbox(state, { accountId, dedupeKey, kind, entityId, payload, at }) {
   const existing = Object.values(state.outbox).find((entry) => entry.dedupeKey === dedupeKey);
@@ -1867,6 +2196,8 @@ function holdDetail(record) {
     slot: structuredClone(record.hold.slot),
     alternativeSlot: structuredClone(record.hold.alternativeSlot),
     history: structuredClone(record.hold.history),
+    gateSnapshot: record.gateSnapshot ? structuredClone(record.gateSnapshot) : null,
+    lastGateCheck: record.lastGateCheck ? structuredClone(record.lastGateCheck) : null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     version: record.version,

@@ -269,3 +269,126 @@ Requested Matrix action: re-verify the four round-3 findings against
 the new PR3 head, including negative fixtures. No live/Google/
 integration verification is claimed or requested; CI is unverified;
 launch remains NOT READY; no release clearance is claimed.
+
+## Round 4 — FAILED verdict at head c5c02dc, comment 8263561161 (Builder remediation)
+
+Date: 31 Dec 2026. Correction for PR3 retest on the same branch
+`matrix-review-head-20261231`: no merge, no deploy/publish, no spend,
+no production activation, no live/integration claims, CI unverified.
+Launch remains NOT READY and this tree is NOT release-ready (see
+`CHECKPOINT.md`: APEX-045 wiring, Maps billing/key founder approval,
+native builds/real-device tests, full cross-platform Matrix gate,
+founder publish/spend/live decisions). Builder does not clear its own
+fixes — submitted for independent GPT Matrix re-verification.
+Mocked/synthetic only; Pending Review default, no invented variable
+price, Levy & Loom only payment route (unchanged).
+
+Findings addressed:
+
+1. **APEX-014/022/052 composed dispatch** — service, store, dispatch
+   and ETA provider now compose under ONE verified environment.
+   `createEtaService` records a branded composition identity
+   (environment + provider kind) in an internal WeakMap;
+   `DispatchService` refuses hand-rolled/wrapped ETA services, a
+   store that is not the service's own store, an unnamed service
+   environment, any environment mismatch, and in production anything
+   but a google-maps provider on encrypted persistent storage with
+   production service configuration. The HTTP handler verifies the
+   dispatch was composed on its exact service+store+environment, so a
+   production handler can never accept a development fixture ETA.
+   `createApexApplication` no longer drops its supported
+   `dispatchService` option: a prebuilt dispatch is used with its
+   service+store (conflicting options refused), and a new `etaService`
+   option makes the factory build dispatch on the factory
+   service+store. Factory smoke tests actually invoke authenticated
+   `POST /dispatch` both ways (201, Pending Review, fixture honestly
+   labelled in development); production factory/handler with fixture
+   dispatch refuse at construction.
+2. **APEX-030 atomic intake** — the unique account+intake_key
+   identity is durably RESERVED in its own transaction (full
+   normalised submission + preallocated quote id) before any quote
+   exists; quote + provisional hold + Make-log outbox + registry
+   completion then commit in ONE serialised store transaction
+   (`ApexService.reserveDispatch`/`commitDispatch`). Two
+   DispatchService instances sharing one store racing the same key
+   produce exactly one quote/hold/outbox entry (loser reconciles as
+   duplicate); interruption after reservation (simulated commit
+   crash) leaves no half-created quote and a same-key retry resumes
+   from the stored submission; reserved intake survives an
+   encrypted-store restart and completes once; completed replay
+   across instances/restarts returns the original. Invalid
+   submissions are validated before reserving, so no poisoned
+   reservation is left.
+3. **APEX-018 acknowledgement/delivery** — frontend acks are
+   action-specific: decision ack must match decisionId, action type,
+   exact outcome status when applied, the reviewed version on
+   approve, and effect (approve carries a valid customer-send,
+   change/reject carry none); dispatch ack must match intakeKey,
+   Pending Review quote, no-send/no-calendar and the Make-log outbox
+   entry; hold ack must match transitionId, action outcome status
+   (incl. alternative slot) and effect. Malformed acks are
+   unknown-outcome carrying the ORIGINAL retry key. One deadline now
+   covers fetch AND response-body consumption, so a stalled body
+   times out as unknown outcome instead of pending. Server duplicate
+   decision acks no longer claim a customer send for change/reject.
+   Outbox delivery: only explicit definite failure (returned
+   `{outcome:'failed'}` or `definiteFailure` throw) retries with
+   backoff; generic connection loss, malformed results and ambiguous
+   outcomes become `unconfirmed` with `reconciliationRequired`, never
+   auto-retried; `OutboxWorker.reconcile` durably records
+   delivered/failed/proved-not-delivered (retry then reuses the same
+   idempotency key); entries interrupted in `sending` past their
+   lease recover to `unconfirmed` without re-delivery.
+4. **APEX-019/020/026 booking gates** — dispatch-created provisional
+   holds carry their gate evidence (`gateSnapshot`: gates, reasons,
+   site postcode, recorded travel-time evidence). Ordinary confirm
+   rechecks CURRENT evidence — today's settings (area/hours/
+   capacity), the booked/alternative slot, the quote's site/customer
+   and the recorded ETA — and blocks `HOLD_GATE_FAILED` with reasons,
+   no customer message enqueued and the transitionId unconsumed,
+   while any gate still fails. Manual-override reconciliation: no
+   approved override criteria exist in the requirements/docs (APEX-020
+   forbids out-of-area/out-of-hours auto-confirm; APEX-026 requires
+   gate enforcement in the booking decision), so no client override
+   flag is accepted (`gateOverride` etc. are forbidden fields);
+   fixing the evidence (widening area/hours, offering a slot travel
+   fits) is the route to confirm, and that path is tested for area,
+   hours and travel.
+5. **APEX-025/027 honest logging** — dispatch records a routing log
+   (attempted, outcome, provider, reason code, geocode/route stage
+   attempted+outcome) in the result and in the Make quote-log
+   payload; `mapsCall`/`mapsCallMade` are true only when a provider
+   call was actually attempted. Tested: routing unconfigured, missing
+   origin, failed geocode (route not attempted), geocode-ok/route-
+   failed (geocode preserved), invalid appointment (Hold, no call),
+   and successful route — result and payload agree in every case.
+   `buildMakeQuoteLogPayload` without a routing log now defaults to
+   not-attempted instead of inferring a Maps call from the branch.
+
+Files changed: `backend/src/domain/dispatch-service.js` (rewritten),
+`backend/src/domain/booking-gates.js` (new, shared gate evaluation),
+`backend/src/domain/apex-service.js` (reserve/commit dispatch, gate
+recheck at confirm, ack echoes), `backend/src/routing/eta-service.js`
+(composition identity), `backend/src/server/http-app.js` (handler
+composition checks, factory dispatchService/etaService),
+`backend/src/integrations/contracts.js` (routing log),
+`backend/src/integrations/outbox-worker.js` (definite/uncertain,
+recovery, reconciliation), `frontend/api-client.js` (ack validation,
+body deadline), `backend/test/matrix-pr3-round4-regressions.test.js`
+(new, +13 tests), `backend/test/dispatch-integrations.test.js`
+(development environment stated; valid dispatch ack fixture),
+`backend/README.md`, `docs/DISPATCH-INTEGRATIONS-CONTRACTS.md`,
+`CHECKPOINT.md`, this file.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `npm test` — 85/85 pass (unchanged; no core change needed).
+- Backend: `npm test` — 150/150 pass (was 137; +13 round-4
+  regressions). Existing tests updated only where they encoded the
+  old unsafe behaviour (unnamed-environment dispatch fixture, a
+  malformed `{ok:true}` dispatch ack mock); none weakened or deleted.
+
+Requested Matrix action: re-verify the five round-4 findings against
+the new PR3 head, including negative fixtures. No live/Google/
+integration verification is claimed or requested; CI is unverified;
+launch remains NOT READY; no release clearance is claimed.
