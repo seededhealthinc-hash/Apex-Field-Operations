@@ -1,8 +1,10 @@
 # Matrix Submission — GPT Matrix PR3 FAILED findings, Builder remediation
 
-Date: 31 Dec 2026. Local only (`~/workspace/apex-build-2026-12-31/`):
-no GitHub/PR3 change, no live/production change, no spend, nothing
-published. Builder does not clear its own fixes — submitted for
+Date: 31 Dec 2026. Correction pushed to PR3 head branch
+`matrix-review-head-20261231` for retest (Matrix watcher, acting on
+the FAILED verdict at head `7af4c7399b2cb9e2790eb52f3246039e202a0f1f`):
+no merge, no live/production change, no spend, nothing published.
+Builder does not clear its own fixes — submitted for
 independent GPT Matrix re-verification. Launch remains NOT READY for
 the reasons in `CHECKPOINT.md` (APEX-045 wiring, Maps billing/key
 founder approval, native builds/real-device tests, full cross-platform
@@ -79,6 +81,9 @@ Matrix gate, founder publish/spend/live decisions).
 
 ## Requested Matrix action
 
-Re-verify PR3 findings 1–4 against this local tree, including the
-negative fixtures. No live/Google/GitHub verification is claimed or
+Re-verify PR3 findings 1–4 against the new PR3 head, including the
+negative fixtures. No live/Google verification is claimed or
 requested; Maps billing/key activation remains a founder decision.
+Note: this head also carries the APEX-014/016 auth/secure-persistence
+local slice (backend index exports it, so it ships with the correction
+for a coherent tree); that slice is likewise unverified by Matrix.
