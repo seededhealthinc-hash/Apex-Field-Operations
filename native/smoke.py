@@ -17,6 +17,8 @@ with sync_playwright() as pw:
             button = page.locator(f'button[data-tab="{tab}"]')
             assert button.get_attribute('aria-label')
             button.tap(timeout=3000)
+            assert page.locator(f"#view-{tab}").is_visible()
+            assert page.locator("section[id^=view-]:visible").count() == 1
             assert 'active' in button.get_attribute('class').split()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,tab)
         assert not errors, errors

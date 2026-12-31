@@ -11,6 +11,7 @@ bash prepare.sh "$1"
 case "$1" in
   android)
     (cd android && ./gradlew --no-daemon testDebugUnitTest bundleRelease)
+    artifact=app-release.aab
     cp android/app/build/outputs/bundle/release/app-release.aab "$out/"
     ;;
   ios)
@@ -38,7 +39,27 @@ case "$1" in
       shasum -a 256 "$out"/export/*.ipa > "$out/SHA256"
       exit
     fi
+    artifact=App.zip
+    app="$out/App.xcarchive/Products/Applications/App.app"
+    test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.apexfieldoperations.app
+    test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 2.9.0
+    plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist"
+    shasum -a 256 "$app/App"
     ditto -c -k --keepParent "$out/App.xcarchive" "$out/App.zip"
     ;;
 esac
-shasum -a 256 "$out"/*.* > "$out/SHA256"
+source_html="$PWD/../app/index.html"
+cd "$out"
+test -f "$artifact"
+test -s REVISION
+cat REVISION
+unzip -tq "$artifact"
+if [[ $1 == ios ]]; then
+  unzip -p "$artifact" App.xcarchive/Products/Applications/App.app/public/index.html | cmp "$source_html" -
+else
+  unzip -p "$artifact" base/assets/public/index.html | cmp "$source_html" -
+fi
+shasum -a 256 "$artifact" > SHA256
+cat SHA256
+shasum -a 256 -c SHA256
+python3 -c 'import os; assert not os.stat(".").st_mode & 0o077; print("Private directory verified")'
