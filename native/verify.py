@@ -1,5 +1,6 @@
 """Compare the complete packaged web tree and check release metadata."""
 from pathlib import Path
+from payload import staged_files
 from zipfile import ZipFile
 from xml.etree import ElementTree
 import os
@@ -19,10 +20,7 @@ def verify(artifact):
     root = roots[artifact.suffix]
     ios = artifact.suffix != '.aab'
     prefix = root + 'public/'
-    expected = {p.relative_to('app').as_posix(): p.read_bytes()
-                for p in Path('app').rglob('*') if p.is_file()}
-    for stub in ['cordova.js', 'cordova_plugins.js']:
-        expected[stub] = b''
+    expected = staged_files()
     with ZipFile(artifact) as archive:
         if artifact.suffix == '.ipa':
             apps = {n.split('/')[1] for n in archive.namelist()

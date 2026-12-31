@@ -62,11 +62,18 @@ class SigningChecks(unittest.TestCase):
             validate(p, s, b'fixture', 'TEAM', 'Internal', now)
 
         run(profile, signed)
+        for malformed in ('PREFIX.*', {'PREFIX.*': True}, ['PREFIX.*', 1]):
+            with self.subTest(profile_groups=malformed), self.assertRaises(ValueError):
+                run({**profile, 'Entitlements': {**allowed, 'keychain-access-groups': malformed}}, signed)
+        with self.assertRaises(ValueError):
+            run(profile, {**signed, 'keychain-access-groups': [app_id, 1]})
         for key, value in [('Name', 'Other'), ('TeamIdentifier', ['OTHER']),
                            ('CreationDate', now + timedelta(days=1)), ('ExpirationDate', now),
                            ('Platform', ['macOS']), ('ProvisionedDevices', ['device']),
                            ('ProvisionsAllDevices', True), ('DeveloperCertificates', [b'other']),
-                           ('ApplicationIdentifierPrefix', ['OTHER'])]:
+                           ('ApplicationIdentifierPrefix', ['OTHER']),
+                           ('ApplicationIdentifierPrefix', ['PREFIX', 1]),
+                           ('Platform', 'iOS'), ('DeveloperCertificates', b'fixture')]:
             with self.subTest(profile=key), self.assertRaises(ValueError):
                 run({**profile, key: value}, signed)
         for key, value in [('get-task-allow', True), ('beta-reports-active', False),

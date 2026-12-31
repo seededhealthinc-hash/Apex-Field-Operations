@@ -3,7 +3,9 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-out=$(mktemp -d "${TMPDIR:-/tmp}/apex.XXXXXXXX")
+base=${APEX_PRIVATE_DIR:-${TMPDIR:-/tmp}}
+[[ "$base" == /* && -d "$base" ]] || exit 1
+out=$(mktemp -d "$base/apex.XXXXXXXX")
 echo "Private build directory: $out"
 git rev-parse HEAD > "$out/REVISION"
 npm ci --ignore-scripts --no-audit
@@ -55,12 +57,13 @@ if [[ "$artifact" == *.ipa ]]; then
   ditto -x -k "$out/$artifact" "$out/inspect"
   python3 signing.py "$out/inspect/Payload/App.app"
 fi
+python3 payload.py "$out/web-payload.zip"
 cd "$out"
 test -f "$artifact"
 test -s REVISION
 cat REVISION
 unzip -tq "$artifact"
-shasum -a 256 "$artifact" > SHA256
+shasum -a 256 "$artifact" web-payload.zip REVISION > SHA256
 cat SHA256
 shasum -a 256 -c SHA256
 python3 -c 'import os; assert not os.stat(".").st_mode & 0o077; print("Private directory verified")'

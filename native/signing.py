@@ -13,18 +13,26 @@ def require(condition, field):
         raise ValueError("Internal export rejected: " + field)
 
 
+def checked_array(values, field, item_type=str):
+    items = values.get(field, [])
+    require(isinstance(items, list) and all(isinstance(item, item_type) and item for item in items),
+            field)
+    return items
+
+
 def validate(profile, signed, leaf, team, name, now):
     require(profile.get('Name') == name, 'profile name')
-    require(profile.get('TeamIdentifier') == [team], 'profile team')
-    require('iOS' in profile.get('Platform', []), 'profile platform')
+    require(checked_array(profile, 'TeamIdentifier') == [team], 'profile team')
+    require('iOS' in checked_array(profile, 'Platform'), 'profile platform')
     require(profile['CreationDate'] <= now < profile['ExpirationDate'], 'profile validity')
     require('ProvisionedDevices' not in profile and not profile.get('ProvisionsAllDevices'),
             'device or enterprise profile')
-    require(leaf and leaf in profile.get('DeveloperCertificates', []), 'signing certificate')
-    allowed = profile['Entitlements']
+    require(leaf and leaf in checked_array(profile, 'DeveloperCertificates', bytes), 'signing certificate')
+    allowed = profile.get('Entitlements')
+    require(isinstance(allowed, dict) and isinstance(signed, dict), 'entitlements')
     # Older Apple accounts may have an App ID prefix different from the team ID.
-    prefixes = profile.get('ApplicationIdentifierPrefix', [])
-    ids = {prefix + '.com.apexfieldoperations.app' for prefix in prefixes if prefix}
+    prefixes = checked_array(profile, 'ApplicationIdentifierPrefix')
+    ids = {prefix + '.com.apexfieldoperations.app' for prefix in prefixes}
     for source in (allowed, signed):
         require(source.get('com.apple.developer.team-identifier') == team, 'team entitlement')
         require(source.get('application-identifier') in ids, 'application identifier')
@@ -35,11 +43,10 @@ def validate(profile, signed, leaf, team, name, now):
     basic = {'application-identifier', 'com.apple.developer.team-identifier',
              'get-task-allow', 'beta-reports-active', 'keychain-access-groups'}
     require(set(signed) <= basic, 'unexpected capability')
-    groups = signed.get('keychain-access-groups', [])
-    require(isinstance(groups, list), 'keychain group type')
+    groups = checked_array(signed, 'keychain-access-groups')
+    permitted = checked_array(allowed, 'keychain-access-groups')
     for group in groups:
         require(group == signed['application-identifier'], 'shared keychain group')
-        permitted = allowed.get('keychain-access-groups', [])
         require(group in permitted or group.split('.')[0] + '.*' in permitted,
                 'keychain profile permission')
 
