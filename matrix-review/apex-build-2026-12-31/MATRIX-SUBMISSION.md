@@ -672,3 +672,78 @@ adjacent-slot and forged-reconciliation probes. No
 live/Google/integration verification is claimed or requested; CI is
 unverified; launch remains NOT READY; no release clearance is
 claimed.
+
+## Round 7 — FAILED verdict at head f4f5f07, comment 8266434997 (Builder remediation, local)
+
+1. **APEX-019/020/026 feasible operative assignment.**
+   `backend/src/domain/booking-gates.js` no longer counts too-close
+   neighbours per side separately. The candidate slot is expanded by
+   the required travel gap (recorded fresh travel duration + buffer)
+   on BOTH sides; every existing booking intersecting that expanded
+   window blocks its operative (overlapping, too-close-before or
+   too-close-after), and the maximum CONCURRENT blocker count inside
+   the window must leave at least one operative free for the whole
+   slot and both travel legs. Sequential blockers that never overlap
+   each other can share an operative, so they are not double-counted.
+   Exact-boundary gaps (== travel + buffer) do not block, on either
+   side, even beside an overlapping job. Pure overlap saturation
+   remains the capacity/slot-conflict guard's specific block
+   (`HOLD_SLOT_CONFLICT`); the travel gate fails on assignment when
+   travel blockers are what make it infeasible (the Matrix mixed
+   case). `travelDetail` now records `blockingBookings` (times +
+   relation), `maxConcurrentBlockers`, `maxConcurrentOverlapping`,
+   `assignmentFeasible` and `travelAssignmentFeasible`. No feasible
+   assignment ⇒ hold, nothing sent, transitionId unconsumed.
+   Regression tests replicate the exact Matrix fixture (2 operatives,
+   existing 09:00–09:55 and 09:30–11:30, candidate 10:00–11:00,
+   required gap 25 min) at gate level in both interval orders and at
+   service confirm level (blocked, outbox unchanged), plus after-side
+   mixed blockers, both-sides sequential blockers passing, sequential
+   short blockers sharing an operative, crowded reordered schedules,
+   exact-boundary both sides, and a third operative making the
+   fixture feasible. Still honest limitation: separation evidence is
+   the recorded fresh route duration for this job; per-neighbour
+   re-routing from the actual previous/next site
+   (origin/destination-specific legs) is not implemented, and real
+   Maps/ETA/attribution integration remains unverified.
+2. **APEX-018 post-attempt provider proof only.**
+   `backend/src/integrations/outbox-worker.js` removes the
+   five-minute clock-skew allowance across the delivery-attempt
+   boundary: proof `checkedAt` earlier than the entry's
+   `lastAttemptAt` by any amount is refused
+   (`RECONCILIATION_PROOF_STALE`), including the Matrix probe checked
+   four minutes before the attempt and a one-millisecond-before case.
+   Missing `checkedAt` remains refused, and an entry with no recorded
+   attempt timestamp cannot have proof bound to it and fails closed
+   (`RECONCILIATION_PROOF_INVALID`). Capabilities are now also bound
+   to `lastAttemptAt` in their signed claims and verified against the
+   stored entry at use time, so a capability cannot be replayed
+   against a different attempt. Freshness (15-minute max age) and
+   future-timestamp checks unchanged. Still internal-only, NOT
+   release clearance: no real provider verifier, authenticated
+   issuance path or live delivery verified.
+
+Files changed: `backend/src/domain/booking-gates.js`,
+`backend/src/integrations/outbox-worker.js`,
+`backend/test/matrix-pr3-round7-regressions.test.js` (new, +5
+tests), `backend/test/matrix-pr3-round6-regressions.test.js` (one
+fixture snapshot now carries the attempt timestamp proof binds to),
+this file. No test weakened or deleted.
+
+Test evidence (Builder run, mocked/synthetic, no network/key/spend):
+
+- Core: `node --test "test/*.test.js"` — 87/87 pass.
+- Backend: `node --test "test/*.test.js"` — 177/177 pass (was 172;
+  +5 round-7).
+
+Honest limitations / still unverified: CI unverified; cross-process
+dispatch/persistence, authoritative app/server wiring, real
+Maps/ETA/attribution, integrations, redesigned web/app bundle and
+device/accessibility parity unverified; APEX-045/047 remain BLOCKED
+for release; launch NOT READY, no release clearance claimed.
+
+Requested Matrix action: retest the two round-7 findings on the new
+PR3 head, including the mixed overlap+travel fixture, reordered
+multi-operative schedules, both-sides exact boundaries, and
+before/after/stale provider-proof timestamps. No merge, production
+write, deployment or spend.

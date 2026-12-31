@@ -31,6 +31,18 @@
  * pair sits. A gap exactly equal to travel + buffer passes. The
  * recorded (fresh) travel duration is the route evidence for the
  * separation; there is no client override.
+ *
+ * Round 7 (APEX-019/020/026): counting too-close neighbours on each
+ * side separately is NOT a feasible assignment. With two operatives,
+ * one job ending too close before the candidate plus another job
+ * overlapping the candidate leaves nobody able to take it, yet each
+ * side count alone is below the operative count. The gate therefore
+ * expands the candidate by the required travel gap on BOTH sides and
+ * requires the maximum number of existing bookings concurrently
+ * blocking that expanded window to leave at least one operative
+ * free for the whole slot and both travel legs. Exact-boundary gaps
+ * (== travel + buffer) do not block. No feasible assignment means
+ * hold, with nothing sent.
  */
 
 export const TRAVEL_EVIDENCE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -268,6 +280,62 @@ export function evaluateDispatchGates({
         .sort((a, b) => a.startMs - b.startMs);
       const travelMinutes = Math.round(eta.durationSeconds / 60);
       const requiredMinutes = Math.ceil(requiredGapMs / 60_000);
+      // Round 7: feasible operative assignment. Expand the candidate
+      // by the required gap on both sides; every existing booking
+      // intersecting that expanded window blocks its operative from
+      // covering this slot (overlap, too-close before, or too-close
+      // after). Sequential blockers that never overlap each other
+      // can share an operative, so it is the maximum CONCURRENT
+      // blocker count inside the window that must leave one
+      // operative free — not the per-side totals. Half-open window:
+      // a neighbour exactly requiredGap away does not block.
+      const windowStartMs = startMs - requiredGapMs;
+      const windowEndMs = thisEndMs + requiredGapMs;
+      const blockers = withEnds
+        .filter(
+          (interval) =>
+            interval.startMs < windowEndMs && windowStartMs < interval.endMs,
+        )
+        .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+      const sweep = [];
+      for (const interval of blockers) {
+        sweep.push({ atMs: Math.max(interval.startMs, windowStartMs), delta: 1 });
+        sweep.push({ atMs: Math.min(interval.endMs, windowEndMs), delta: -1 });
+      }
+      // Ends before starts at the same instant (half-open intervals).
+      sweep.sort((a, b) => a.atMs - b.atMs || a.delta - b.delta);
+      let concurrentBlockers = 0;
+      let maxConcurrentBlockers = 0;
+      for (const event of sweep) {
+        concurrentBlockers += event.delta;
+        if (concurrentBlockers > maxConcurrentBlockers) {
+          maxConcurrentBlockers = concurrentBlockers;
+        }
+      }
+      const assignmentFeasible = maxConcurrentBlockers < operatives;
+      // Pure overlap saturation is the capacity/slot-conflict guard's
+      // specific block (HOLD_SLOT_CONFLICT), not a travel failure:
+      // the travel gate fails on assignment only when travel
+      // blockers are what make it infeasible (Matrix mixed case:
+      // overlapping alone leaves an operative, overlap + too-close
+      // does not).
+      const overlapSweep = [];
+      for (const interval of blockers) {
+        if (interval.endMs <= startMs || interval.startMs >= thisEndMs) continue;
+        overlapSweep.push({ atMs: Math.max(interval.startMs, startMs), delta: 1 });
+        overlapSweep.push({ atMs: Math.min(interval.endMs, thisEndMs), delta: -1 });
+      }
+      overlapSweep.sort((a, b) => a.atMs - b.atMs || a.delta - b.delta);
+      let concurrentOverlapping = 0;
+      let maxConcurrentOverlapping = 0;
+      for (const event of overlapSweep) {
+        concurrentOverlapping += event.delta;
+        if (concurrentOverlapping > maxConcurrentOverlapping) {
+          maxConcurrentOverlapping = concurrentOverlapping;
+        }
+      }
+      const travelAssignmentFeasible =
+        assignmentFeasible || maxConcurrentOverlapping >= operatives;
       travelDetail = {
         durationSeconds: eta.durationSeconds,
         bufferMinutes,
@@ -275,12 +343,24 @@ export function evaluateDispatchGates({
         operatives,
         tooCloseBefore: tooCloseBefore.length,
         tooCloseAfter: tooCloseAfter.length,
+        overlapping: overlapping.length,
+        blockingBookings: blockers.map((interval) => ({
+          startsAt: new Date(interval.startMs).toISOString(),
+          endsAt: new Date(interval.endMs).toISOString(),
+          relation:
+            interval.endMs <= startMs
+              ? 'too-close-before'
+              : interval.startMs >= thisEndMs
+                ? 'too-close-after'
+                : 'overlapping',
+        })),
+        maxConcurrentBlockers,
+        maxConcurrentOverlapping,
+        assignmentFeasible,
+        travelAssignmentFeasible,
       };
       const reachableFromNow = nowMs + travelMs + bufferMs <= startMs;
-      gates.travelFeasible =
-        reachableFromNow &&
-        tooCloseBefore.length < operatives &&
-        tooCloseAfter.length < operatives;
+      gates.travelFeasible = reachableFromNow && travelAssignmentFeasible;
       if (!reachableFromNow) {
         reasons.push('Travel time plus your buffer does not fit before that appointment time.');
       }
@@ -308,6 +388,27 @@ export function evaluateDispatchGates({
             `needs ${requiredMinutes} minutes with ${operatives} operative(s). ` +
             'Move this job earlier, move or cancel the next job, or add an ' +
             'operative in Settings; nothing was sent.',
+        );
+      }
+      if (
+        !travelAssignmentFeasible &&
+        tooCloseBefore.length < operatives &&
+        tooCloseAfter.length < operatives
+      ) {
+        // Mixed overlap + travel blockers: each side alone looks
+        // fine, but combined no operative can cover the whole slot
+        // and both travel legs.
+        const list = travelDetail.blockingBookings
+          .map((b) => `${b.startsAt}..${b.endsAt} (${b.relation})`)
+          .join(', ');
+        reasons.push(
+          `No operative can cover this job with the required travel gap ` +
+            `(${requiredMinutes} minutes: travel ${travelMinutes} min plus ` +
+            `buffer ${bufferMinutes} min) on both sides: with ${operatives} ` +
+            `operative(s), the booked jobs ${list} together leave nobody ` +
+            'free for the whole slot and both travel legs. Move this job, ' +
+            'move or cancel a blocking job, or add an operative in ' +
+            'Settings; nothing was sent.',
         );
       }
     }

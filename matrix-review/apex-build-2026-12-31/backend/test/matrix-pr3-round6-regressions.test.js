@@ -820,7 +820,7 @@ test('R6-018: forged/expired/wrong-entry capabilities refused; valid definite pr
   // so issue against a snapshot marked unconfirmed).
   const wrongEntryCapability = await authority.issueCapability({
     actor: owner,
-    entry: { ...otherEntry, status: 'unconfirmed' },
+    entry: { ...otherEntry, status: 'unconfirmed', lastAttemptAt: NOW.toISOString() },
     outcome: 'pending',
     proof: proofFor(otherEntry),
   });

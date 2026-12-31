@@ -523,15 +523,30 @@ function normalizeEntryBoundProof(proof, { entry, outcome, now }) {
       409,
     );
   }
+  // Round 7 (APEX-018): causal, attempt-bound evidence only. Proof
+  // checked BEFORE the delivery attempt — by any amount — cannot
+  // prove that later attempt did not land, so there is no clock-skew
+  // allowance across the attempt boundary (a check four minutes
+  // before the attempt was previously accepted under the skew). An
+  // entry with attempts but no recorded attempt timestamp cannot be
+  // bound to proof at all and fails closed.
   const lastAttemptMs = Date.parse(entry.lastAttemptAt ?? '');
-  if (
-    Number.isFinite(lastAttemptMs) &&
-    checkedAtMs < lastAttemptMs - RECONCILIATION_CLOCK_SKEW_MS
-  ) {
+  if (!Number.isFinite(lastAttemptMs)) {
+    throw reconciliationError(
+      'RECONCILIATION_PROOF_INVALID',
+      'This entry has no recorded delivery-attempt timestamp, so ' +
+        'provider proof cannot be bound to the attempt it claims to ' +
+        'describe.',
+      409,
+    );
+  }
+  if (checkedAtMs < lastAttemptMs) {
     throw reconciliationError(
       'RECONCILIATION_PROOF_STALE',
       'That proof was checked before the delivery attempt it claims to ' +
-        'describe, so it cannot prove this attempt did not land.',
+        'describe, so it cannot prove this attempt did not land. ' +
+        'Check the provider again, after the attempt, and reconcile ' +
+        'with that fresh evidence.',
       409,
     );
   }
@@ -713,6 +728,7 @@ export class ReconciliationAuthority {
       accountId: entry.accountId,
       dedupeKey: entry.dedupeKey,
       attempts: entry.attempts,
+      lastAttemptAt: entry.lastAttemptAt ?? null,
       outcome,
       proof: normalizedProof,
     };
@@ -788,7 +804,8 @@ export class ReconciliationAuthority {
       claims.entryId !== entry.id ||
       claims.accountId !== entry.accountId ||
       claims.dedupeKey !== entry.dedupeKey ||
-      claims.attempts !== entry.attempts
+      claims.attempts !== entry.attempts ||
+      (claims.lastAttemptAt ?? null) !== (entry.lastAttemptAt ?? null)
     ) {
       throw reconciliationError(
         'RECONCILIATION_CAPABILITY_WRONG_ENTRY',
