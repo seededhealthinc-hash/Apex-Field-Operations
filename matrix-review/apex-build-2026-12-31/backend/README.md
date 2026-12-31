@@ -1,0 +1,182 @@
+# Apex backend — routing/ETA + feature flags (Builder slice B)
+
+Standalone Node ≥ 20, zero dependencies. Local only: no spend, no live keys,
+no production wiring, and **no real Google API calls** — every test runs
+against a mock `fetch` or the fixture provider.
+
+## What's here
+
+| File | Purpose |
+|---|---|
+| `src/routing/google-maps-adapter.js` | Server-side Google Routes (traffic-aware ETA) + Geocoding adapter. Key only from `GOOGLE_MAPS_API_KEY` env; never hardcoded, returned, or logged (the module does no logging; errors never contain URLs/headers/upstream bodies). |
+| `src/routing/mock-provider.js` | Fixture provider implementing the same interface. Deterministic, no network, no key. Brand-registered, frozen, non-writable markers; requires a stated non-production environment. |
+| `src/routing/provider-brand.js` | Internal WeakSet brand registry for provider identity (not exported from the index). |
+| `src/routing/eta-service.js` | Facade the backend calls: enforces the `routing_eta` flag server-side, validates, delegates to the injected provider. |
+| `src/routing/validation.js` | Origin/destination validation: address string, `{address}`, `{placeId}`, `{lat,lng}` / `{latitude,longitude}`. Ambiguous, empty, out-of-range, or control-character inputs rejected before any provider call. |
+| `src/routing/cache.js` | Bounded TTL cache (default 60s, 500 entries, LRU). Successes only; values cloned in/out. |
+| `src/routing/errors.js` | Typed failure states (below). |
+| `src/feature-flags.js` | Server-enforced feature flags (below). |
+| `src/index.js` | Public exports. |
+| `test/*.test.js` | `node:test` suites, mock fetch throughout. |
+
+## Provider interface
+
+```js
+provider.getRouteEta({ origin, destination, departureTime? })
+// -> {
+//   provider: 'google-maps' | 'fixture',
+//   origin, destination,              // normalised waypoints
+//   distanceMeters, distanceKm,
+//   durationSeconds,                  // traffic-aware
+//   staticDurationSeconds,            // same route without current traffic (or null)
+//   trafficDelaySeconds,              // duration - static (or null)
+//   trafficAware: true,
+//   departureTime, estimatedArrivalTime,   // ISO strings
+//   attribution: { provider, displayText, required },
+//   cached: boolean,
+// }
+
+provider.geocode(address)
+// -> { provider, formattedAddress, location: {lat, lng}, placeId, attribution, cached }
+```
+
+Display `attribution.displayText` wherever a Google-derived ETA/distance is
+shown (`required: true` for Google results; fixture data is labelled as such
+and must never be shown to customers as live data).
+
+## Failure states
+
+All failures are `RoutingError` with a stable `code`:
+
+| Code | Meaning |
+|---|---|
+| `NO_API_KEY` | `GOOGLE_MAPS_API_KEY` not set on the server. No request is attempted. |
+| `AUTH_FAILED` | Provider rejected the server credentials (401/403 / `REQUEST_DENIED`). |
+| `QUOTA_EXCEEDED` | 429 / `RESOURCE_EXHAUSTED` / `OVER_QUERY_LIMIT` / `OVER_DAILY_LIMIT`. |
+| `NO_ROUTE` | Provider found no route between origin and destination. |
+| `INVALID_ADDRESS` | Origin/destination invalid locally, unresolvable, or provider 400 / `ZERO_RESULTS`. |
+| `INVALID_REQUEST` | Malformed request (e.g. same origin/destination, past departure). |
+| `TIMEOUT` | No response inside `timeoutMs` (default 5s, allowed 100ms–30s). |
+| `NETWORK_ERROR` | Provider unreachable. |
+| `UPSTREAM_ERROR` / `INVALID_RESPONSE` | Provider 5xx / unreadable body. |
+| `FEATURE_DISABLED` | Feature flag off on the server. |
+
+Timeout/retry are bounded: retries only for retryable failures (timeout,
+network, 429, 5xx), capped exponential backoff, `maxRetries` default 2 and
+hard-capped at 3. Non-retryable failures (no route, invalid address, auth)
+fail immediately. Failures are never cached.
+
+## Feature flags
+
+- `routing_eta` is **P0**: on by default, and production config validation
+  refuses to switch it off (`P0_FEATURE_DISABLED_IN_PRODUCTION`) — a flag
+  cannot hide P0 in production. Switching it off is allowed in
+  development/test only.
+- P2 features (`multi_stop_route_optimisation`, `live_customer_tracking`,
+  `predictive_eta_alerts`) are **Coming Soon**: disabled by default,
+  server-enforced via `assertFeatureEnabled`, and registry validation
+  guarantees a Coming Soon feature can never be classified P0
+  (`COMING_SOON_CANNOT_BE_P0`) or default on.
+- Flags resolve on the server only (config object or environment:
+  `APEX_FEATURE_<NAME>=true|false`). Client-supplied flags are ignored, so a
+  client can never enable a P2 feature for itself. Unknown features and
+  non-boolean values fail closed.
+- Enabling a P2 feature in production takes two explicit server settings:
+  the feature flag plus `APEX_ALLOW_P2_FEATURES_IN_PRODUCTION=true`
+  (or `allowP2InProduction: true` in config).
+- Environment handling fails closed: names are normalised (`Production`,
+  `PROD`, `live`, staging variants all mean production), an unknown
+  environment throws `INVALID_ENVIRONMENT`, an omitted environment derives
+  from `NODE_ENV` and defaults to production-safe when that is unset too,
+  and a production `NODE_ENV` cannot be overridden by passing
+  `environment: 'development'`. Local/test use must state a non-production
+  environment explicitly (or set `NODE_ENV=development|test`).
+- The gate functions (`isFeatureEnabled` / `assertFeatureEnabled` /
+  `validateResolvedFlags`) validate raw flag objects themselves: unknown
+  keys, non-boolean values (e.g. the string `'false'`), P0-off in
+  production, and P2-on in production without the opt-in all throw, even
+  if the caller never went through `resolveFeatureFlags`.
+- The fixture provider can never serve production: `createEtaService`
+  throws `FIXTURE_PROVIDER_NOT_ALLOWED_IN_PRODUCTION` for a fixture
+  provider in a production (or omitted/unknown) environment, and
+  constructing `MockRoutingProvider` in a production-`NODE_ENV` process
+  throws too.
+- Provider identity is a WeakSet brand recorded by the constructors, not
+  the public markers: markers are non-writable/non-configurable and
+  provider instances are frozen, so relabelling a fixture as "google"
+  throws and cannot un-brand it. In production `createEtaService`
+  accepts only the branded Google Maps adapter — an unmarked plain or
+  wrapper provider throws
+  `UNVERIFIED_PROVIDER_NOT_ALLOWED_IN_PRODUCTION`, and production
+  results must be labelled `provider: 'google-maps'`.
+- Direct fixture use needs a stated non-production environment
+  (`new MockRoutingProvider({ environment: 'development' })` or
+  `NODE_ENV=development|test`); omitted resolves production-safe and
+  construction throws. A production `NODE_ENV` cannot be overridden.
+- A caller-supplied feature registry may extend the canonical registry
+  but never reclassify or drop a canonical feature: reclassifying
+  `routing_eta` (priority, default, Coming Soon) or passing an
+  empty/partial registry throws `CANONICAL_FEATURE_RECLASSIFIED`.
+
+## Run the tests
+
+```bash
+cd backend
+npm test        # node --test  — no network, no key needed
+```
+
+## Local usage (fixture provider, no key, no spend)
+
+```js
+import { MockRoutingProvider, createEtaService } from './src/index.js';
+
+const service = createEtaService({
+  // Fixture data is refused in production / when the environment is
+  // omitted, at provider construction and at service wiring alike.
+  provider: new MockRoutingProvider({ environment: 'development' }),
+  environment: 'development',
+});
+const eta = await service.getRouteEta({
+  origin: 'Leeds Station',
+  destination: 'York Station',
+});
+```
+
+## Activation (live Google) — founder billing approval required first
+
+Do **not** do any of this until the founder has explicitly approved Google
+Maps billing/spend. Until then, run on the fixture provider.
+
+1. **Founder approval** for Google Cloud billing and expected monthly volume
+   (Routes + Geocoding are pay-per-request after any free allowance).
+2. In Google Cloud Console (approved account/project): enable **Routes API**
+   and **Geocoding API** only.
+3. Create an API key restricted to those two APIs, with an application
+   restriction appropriate for a server key (server IP allowlist where the
+   host supports it). Never put this key in frontend code, a mobile app, or
+   the repo.
+4. Set a billing budget + alerts and per-API quotas in Google Cloud so a bug
+   or abuse cannot run up an unbounded bill.
+5. Provide the key to the server process only, via the host's secret manager
+   / environment: `GOOGLE_MAPS_API_KEY=...`. Do not commit it; do not log it.
+6. Swap the injected provider:
+   ```js
+   import {
+     GoogleMapsRoutingAdapter,
+     createEtaService,
+     featureFlagsFromEnv,
+   } from './src/index.js';
+
+   const service = createEtaService({
+     provider: new GoogleMapsRoutingAdapter(), // reads GOOGLE_MAPS_API_KEY
+     flags: featureFlagsFromEnv(),
+     environment: 'production',
+   });
+   ```
+7. Smoke-test one known route, confirm the ETA, distance, and the
+   `Google Maps` attribution display in the UI, and confirm quota/budget
+   alerts fire in the Google Cloud console.
+8. Rollback: unset `GOOGLE_MAPS_API_KEY` (adapter then fails closed with
+   `NO_API_KEY`) or re-inject the fixture provider. Note the P0 guard:
+   `APEX_FEATURE_ROUTING_ETA=false` is rejected in production by design, so
+   rollback is by key/provider, not by hiding the feature.

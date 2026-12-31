@@ -1,0 +1,16 @@
+{
+  "description": "Apex P0 server-side routing/ETA adapter and feature flags. Zero dependencies.",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "name": "@apex/backend-routing",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
