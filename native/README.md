@@ -1,0 +1,11 @@
+# APEX-041 and APEX-040
+
+Use a clean checkout, Node 24 and npm. Run from native. The generated app directory is disposable. prepare.sh copies the repository app and fills missing icon files from the handover. Review any new frontend revision before staging. No server credentials are needed.
+
+* Android requires JDK 17 and licensed SDK 34. Run bash candidate.sh android for an unsigned release bundle.
+* iOS requires macOS, Xcode 26 and CocoaPods. Run bash candidate.sh ios for an unsigned archive. Check the selected SDK and current store requirements before signing.
+* Local internal export is opt-in and unverified. On a trusted Mac with an installed matching App Store profile and Apple Distribution identity, supply TEAM_ID, PROFILE_NAME, a reserved positive BUILD_NUMBER and INTERNAL_EXPORT=1 to bash candidate.sh ios. Verify team, bundle ID, entitlements and build number before use. Never put signing inputs in the repository or PR. The export destination is local only.
+* Keep the printed private directory securely outside the checkout and remove it after review. CI prints hashes and discards binaries when runners exit. No build upload is enabled.
+* For offline navigation checks run bash prepare.sh android then CHROMIUM=/path/to/chrome python smoke.py with Python Playwright installed.
+
+Resume from the PR head and latest Actions results. Match independent Matrix findings to the exact SHA and rerun after changes. Physical device testing must cover microphone allow/deny and typing fallback, screen readers, keyboard and safe areas, backgrounding and offline recovery. Default native launch artwork and final redesign need review. No store clearance is implied.
