@@ -50,7 +50,12 @@ test('same outcome under a fresh decisionId still sends nothing twice', () => {
     assert.equal(repeat.applied, false, decision.type);
     assert.equal(repeat.duplicate, true, decision.type);
     assert.deepEqual(repeat.effects, [], decision.type);
-    assert.equal(repeat.state.customerSends.length, 1, decision.type);
+    // Only approve ever sends; change/reject send nothing, first or repeat.
+    assert.equal(
+      repeat.state.customerSends.length,
+      decision.type === 'approve' ? 1 : 0,
+      decision.type,
+    );
   }
 });
 
@@ -67,7 +72,7 @@ test('reject is terminal: later approve/change are blocked, no send', () => {
     assert.equal(attempt.blocked, true);
     assert.deepEqual(attempt.effects, []);
     assert.equal(attempt.state.status, 'Rejected');
-    assert.equal(attempt.state.customerSends.length, 1);
+    assert.equal(attempt.state.customerSends.length, 0);
   }
 });
 
@@ -86,7 +91,7 @@ test('approve is terminal: later reject/change are blocked, no send', () => {
   }
 });
 
-test('change is not terminal: approve after change works, one send each', () => {
+test('change is not terminal: approve after change works, only approve sends', () => {
   const changed = applyDecision(createDecisionState({ quoteId: 'q1' }), {
     decisionId: 'd1', type: 'change', note: 'Use cheaper materials',
   });
@@ -96,10 +101,12 @@ test('change is not terminal: approve after change works, one send each', () => 
   });
   assert.equal(approved.applied, true);
   assert.equal(approved.state.status, 'Approved');
-  assert.equal(approved.state.customerSends.length, 2);
+  assert.deepEqual(changed.effects, []);
+  assert.equal(changed.state.customerSends.length, 0);
+  assert.equal(approved.state.customerSends.length, 1);
   assert.deepEqual(
     approved.state.customerSends.map((s) => s.template),
-    ['quote-change-requested', 'quote-approved'],
+    ['quote-approved'],
   );
 });
 

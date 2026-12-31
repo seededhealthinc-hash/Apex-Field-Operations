@@ -23,7 +23,23 @@ import { defineProviderMarkers, registerProductionProvider } from './provider-br
  * records a WeakSet brand and non-writable identity markers, and the
  * instance is frozen so its methods cannot be shadowed. createEtaService
  * accepts only production-branded providers in production.
+ *
+ * Upstream payloads are never trusted (Matrix PR3): geocoding refuses
+ * to guess between multiple results or accept a partial match (typed
+ * INVALID_ADDRESS — the caller must disambiguate, the first result is
+ * never silently picked), coordinates must be finite and in range,
+ * durations/distances must be finite and bounded (a huge duration is a
+ * typed INVALID_RESPONSE, never a raw RangeError from Date), and route
+ * geometry (encoded polyline, for the Route line APEX-024) is requested
+ * and returned validated, or null when the provider omits it.
  */
+
+/** Finite bounds for upstream route values; beyond these is unreadable. */
+export const ROUTING_RESPONSE_LIMITS = Object.freeze({
+  maxDurationSeconds: 7 * 24 * 60 * 60, // 7 days: no trades route is longer
+  maxDistanceMeters: 40_075_000, // Earth's circumference: no route is longer
+  maxEncodedPolylineLength: 1_000_000,
+});
 
 const ROUTES_URL = 'https://routes.googleapis.com/directions/v2:computeRoutes';
 const GEOCODING_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
@@ -118,6 +134,10 @@ export class GoogleMapsRoutingAdapter {
       travelMode: 'DRIVE',
       routingPreference: 'TRAFFIC_AWARE',
       computeAlternativeRoutes: false,
+      // Route line geometry for the Route view (APEX-024): encoded
+      // polyline at overview quality is enough to draw the line.
+      polylineQuality: 'OVERVIEW',
+      polylineEncoding: 'ENCODED_POLYLINE',
       languageCode: 'en-GB',
       units: 'METRIC',
     };
@@ -128,26 +148,38 @@ export class GoogleMapsRoutingAdapter {
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': this.#apiKey,
-        'X-Goog-FieldMask': 'routes.duration,routes.staticDuration,routes.distanceMeters',
+        'X-Goog-FieldMask':
+          'routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline',
       },
       body: JSON.stringify(body),
     });
 
-    const route = Array.isArray(data?.routes) ? data.routes[0] : undefined;
-    if (!route) throw new RoutingError(RoutingErrorCode.NO_ROUTE);
+    if (!Array.isArray(data?.routes)) {
+      throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+    }
+    const route = data.routes[0];
+    if (route === undefined) throw new RoutingError(RoutingErrorCode.NO_ROUTE);
+    if (route === null || typeof route !== 'object' || Array.isArray(route)) {
+      throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+    }
 
     const durationSeconds = parseGoogleDuration(route.duration);
+    // A present-but-unreadable static duration is an invalid response,
+    // not silently "unknown": only a genuinely absent one is null.
     const staticDurationSeconds =
       route.staticDuration !== undefined ? parseGoogleDuration(route.staticDuration) : null;
     const distanceMeters = route.distanceMeters;
     if (
       durationSeconds === null ||
+      (route.staticDuration !== undefined && staticDurationSeconds === null) ||
       typeof distanceMeters !== 'number' ||
       !Number.isFinite(distanceMeters) ||
-      distanceMeters < 0
+      distanceMeters < 0 ||
+      distanceMeters > ROUTING_RESPONSE_LIMITS.maxDistanceMeters
     ) {
       throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
     }
+    const routeGeometry = parseRouteGeometry(route.polyline);
 
     const result = buildRouteEta({
       provider: 'google-maps',
@@ -157,6 +189,7 @@ export class GoogleMapsRoutingAdapter {
       durationSeconds,
       staticDurationSeconds,
       distanceMeters,
+      routeGeometry,
       attribution: GOOGLE_ATTRIBUTION,
     });
     this.#cache.set(cacheKey, result);
@@ -197,13 +230,50 @@ export class GoogleMapsRoutingAdapter {
         throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
     }
 
-    const first = Array.isArray(data.results) ? data.results[0] : undefined;
-    const location = first?.geometry?.location;
+    if (!Array.isArray(data.results) || data.results.length === 0) {
+      // Status OK with no results is an unreadable response, not a place.
+      throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+    }
+    if (data.results.length > 1) {
+      // Ambiguous: never silently pick the first match — a wrong pin is
+      // worse than no pin. The caller must disambiguate (fuller address
+      // / postcode) and ask again. Typed invalid, nothing cached.
+      throw new RoutingError(RoutingErrorCode.INVALID_ADDRESS, {
+        message:
+          'That address matches more than one place. Add the town or ' +
+          'postcode so the exact place can be identified.',
+      });
+    }
+    const first = data.results[0];
+    if (first === null || typeof first !== 'object' || Array.isArray(first)) {
+      throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+    }
+    if (first.partial_match !== undefined && typeof first.partial_match !== 'boolean') {
+      throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+    }
+    if (first.partial_match === true) {
+      // The provider only matched part of the address: its pin may be a
+      // different place entirely. Refuse rather than fabricate certainty.
+      throw new RoutingError(RoutingErrorCode.INVALID_ADDRESS, {
+        message:
+          'That address only partially matches a known place. Check it ' +
+          'and add the town or postcode so the exact place can be identified.',
+      });
+    }
+    const location = first.geometry?.location;
     if (
-      !first ||
       typeof first.formatted_address !== 'string' ||
+      first.formatted_address.trim() === '' ||
+      (first.place_id !== undefined &&
+        (typeof first.place_id !== 'string' || first.place_id.trim() === '')) ||
       typeof location?.lat !== 'number' ||
-      typeof location?.lng !== 'number'
+      typeof location?.lng !== 'number' ||
+      !Number.isFinite(location.lat) ||
+      !Number.isFinite(location.lng) ||
+      location.lat < -90 ||
+      location.lat > 90 ||
+      location.lng < -180 ||
+      location.lng > 180
     ) {
       throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
     }
@@ -311,12 +381,54 @@ function toGoogleWaypoint(waypoint) {
   }
 }
 
-/** Google durations are strings like "1234s" (optionally fractional). */
+/**
+ * Google durations are strings like "1234s" (optionally fractional).
+ * Returns whole seconds, or null when unreadable, non-finite or beyond
+ * the bounded maximum — a huge duration must surface as a typed
+ * INVALID_RESPONSE upstream, never as an arrival Date that throws a
+ * raw RangeError from toISOString().
+ */
 export function parseGoogleDuration(value) {
   if (typeof value !== 'string') return null;
   const match = /^(\d+(?:\.\d+)?)s$/.exec(value.trim());
   if (!match) return null;
-  return Math.round(Number(match[1]));
+  const seconds = Number(match[1]);
+  if (!Number.isFinite(seconds) || seconds > ROUTING_RESPONSE_LIMITS.maxDurationSeconds) {
+    return null;
+  }
+  const rounded = Math.round(seconds);
+  return rounded <= ROUTING_RESPONSE_LIMITS.maxDurationSeconds ? rounded : null;
+}
+
+/**
+ * Route geometry from routes.polyline: absent means the provider gave
+ * no line (null — ETA/distance still stand, no line is invented);
+ * present-but-malformed is an invalid response. Encoded polylines use
+ * printable ASCII '?' (63) through '~' (126) only.
+ */
+function parseRouteGeometry(polyline) {
+  if (polyline === undefined) return null;
+  const encoded = polyline?.encodedPolyline;
+  if (
+    polyline === null ||
+    typeof polyline !== 'object' ||
+    Array.isArray(polyline) ||
+    typeof encoded !== 'string' ||
+    encoded.length === 0 ||
+    encoded.length > ROUTING_RESPONSE_LIMITS.maxEncodedPolylineLength ||
+    !/^[?-~]+$/.test(encoded)
+  ) {
+    throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+  }
+  return Object.freeze({ encodedPolyline: encoded, encoding: 'ENCODED_POLYLINE' });
+}
+
+function isBoundedDuration(value) {
+  return (
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= ROUTING_RESPONSE_LIMITS.maxDurationSeconds
+  );
 }
 
 export function buildRouteEta({
@@ -327,9 +439,31 @@ export function buildRouteEta({
   durationSeconds,
   staticDurationSeconds,
   distanceMeters,
+  routeGeometry = null,
   attribution,
 }) {
-  const arrival = new Date(departureTime.getTime() + durationSeconds * 1000);
+  // Defence in depth (also covers fixture values): every numeric input
+  // finite and bounded, departure a real Date, arrival representable —
+  // otherwise a typed INVALID_RESPONSE, never a raw RangeError/TypeError.
+  const departureMs =
+    departureTime instanceof Date ? departureTime.getTime() : Number.NaN;
+  const arrivalMs = departureMs + durationSeconds * 1000;
+  if (
+    !isBoundedDuration(durationSeconds) ||
+    (staticDurationSeconds !== null &&
+      staticDurationSeconds !== undefined &&
+      !isBoundedDuration(staticDurationSeconds)) ||
+    typeof distanceMeters !== 'number' ||
+    !Number.isFinite(distanceMeters) ||
+    distanceMeters < 0 ||
+    distanceMeters > ROUTING_RESPONSE_LIMITS.maxDistanceMeters ||
+    !Number.isFinite(departureMs) ||
+    !Number.isFinite(arrivalMs) ||
+    Number.isNaN(new Date(arrivalMs).getTime())
+  ) {
+    throw new RoutingError(RoutingErrorCode.INVALID_RESPONSE);
+  }
+  const arrival = new Date(arrivalMs);
   return Object.freeze({
     provider,
     origin,
@@ -345,6 +479,9 @@ export function buildRouteEta({
         ? null
         : Math.max(0, durationSeconds - staticDurationSeconds),
     trafficAware: true,
+    // Encoded-polyline route line when the provider supplied one;
+    // null means no line was returned (never an invented one).
+    routeGeometry: routeGeometry ?? null,
     departureTime: departureTime.toISOString(),
     estimatedArrivalTime: arrival.toISOString(),
     attribution,

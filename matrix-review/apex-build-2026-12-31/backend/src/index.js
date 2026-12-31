@@ -18,6 +18,7 @@ export { validateRouteRequest, validateWaypoint, waypointKey } from './routing/v
 export { TtlCache } from './routing/cache.js';
 export {
   GoogleMapsRoutingAdapter,
+  ROUTING_RESPONSE_LIMITS,
   parseGoogleDuration,
 } from './routing/google-maps-adapter.js';
 export {
@@ -26,3 +27,41 @@ export {
   MockRoutingProvider,
 } from './routing/mock-provider.js';
 export { createEtaService } from './routing/eta-service.js';
+
+// APEX-014/016 local slice: auth, secure persistence, domain service,
+// HTTP wiring. Local only — nothing here activates a live service.
+export { ApexError } from './auth/errors.js';
+export {
+  DEFAULT_SCRYPT_PARAMS,
+  PASSWORD_POLICY,
+  hashPassword,
+  validatePassword,
+  validateScryptParams,
+  verifyPassword,
+} from './auth/passwords.js';
+export { RateLimiter } from './auth/rate-limit.js';
+export {
+  EncryptedFileStore,
+  MemoryStore,
+  STATE_SCHEMA_VERSION,
+  createSecureStore,
+  decryptState,
+  emptyState,
+  encryptState,
+  parseEncryptionKey,
+  validateState,
+} from './persistence/secure-store.js';
+export {
+  ApexService,
+  MAX_USERS_PER_ACCOUNT,
+  Role,
+  SESSION_POLICY,
+  csrfTokenForSessionHash,
+  normalizeEmail,
+  validateRateCard,
+} from './domain/apex-service.js';
+export {
+  SESSION_COOKIE,
+  createApexHttpHandler,
+  createApexHttpServer,
+} from './server/http-app.js';

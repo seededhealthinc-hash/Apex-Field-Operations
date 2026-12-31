@@ -66,7 +66,9 @@ test('R1: blocked Auto-confirmed attempt does not consume the decisionId', () =>
   // The same key on a genuinely transitionable state still applies.
   const retry = applyDecision(base, { decisionId: 'd1', type: 'reject' });
   assert.equal(retry.applied, true);
-  assert.equal(retry.effects.length, 1);
+  // PR3: reject applies but sends the customer nothing.
+  assert.deepEqual(retry.effects, []);
+  assert.equal(retry.state.customerSends.length, 0);
 });
 
 test('R1: Pending Review and Change Requested still transition; terminal handling unchanged', () => {

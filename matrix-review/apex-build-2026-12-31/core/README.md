@@ -46,6 +46,9 @@ npm test        # node --test — node:test + node:assert only
 - Status transitions are enforced: `approveQuote` only from Pending
   Review / Change Requested, auto-confirm only from Pending Review.
   Terminal/unknown statuses are never resurrected or demoted.
+- Line totals are integer arithmetic only (quantity hundredths ×
+  integer `ratePence`, half-up to whole pence): 1.15 × 50p = 58p, never
+  the float product's 57p (Matrix PR3).
 - Quantities/rates/totals are bounded and finite (`QUOTE_LIMITS`:
   quantity 0.01–10000 to ≤2 decimal places, rate ≤ £1m/unit, line/quote
   total ≤ £10m); a priced line can never round to a £0 complete total,
@@ -73,8 +76,11 @@ Input state is never mutated.
   duplicate, no second send.
 - `approve`/`reject` are terminal; a conflicting later decision is
   blocked with a reason and sends nothing.
+- Only an applied `approve` sends the customer anything (APEX-016):
+  `change`/`reject` apply and record history but emit no customer-send
+  effect and add nothing to `customerSends`, first time or on replay.
 - `change` (requires a note) is not terminal: approve/reject still work
-  after a revision, one send each.
+  after a revision.
 - Approving an incompletely priced quote is blocked actionably, sends
   nothing, and does **not** consume the `decisionId`, so the same key can
   be retried once the price is fixed.

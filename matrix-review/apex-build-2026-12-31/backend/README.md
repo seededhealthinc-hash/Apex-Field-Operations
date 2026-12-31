@@ -1,8 +1,30 @@
-# Apex backend — routing/ETA + feature flags (Builder slice B)
+# Apex backend — routing/ETA, feature flags, auth + secure persistence
 
 Standalone Node ≥ 20, zero dependencies. Local only: no spend, no live keys,
 no production wiring, and **no real Google API calls** — every test runs
 against a mock `fetch` or the fixture provider.
+
+## Auth + secure persistence slice (APEX-014/016, 31 Dec 2026)
+
+Design: `../docs/AUTH-SECURE-PERSISTENCE-DESIGN.md`; wiring plan:
+`../docs/SERVER-FRONTEND-WIRING-PLAN.md`; redesign/native prep:
+`../docs/REDESIGN-NATIVE-PREP.md`. Frontend client: `../frontend/api-client.js`.
+
+| File | Purpose |
+|---|---|
+| `src/auth/passwords.js` | scrypt hashing/verification, password policy, stored-parameter bounds. |
+| `src/auth/rate-limit.js` | Bounded fixed-window limiter, hashed keys. |
+| `src/persistence/secure-store.js` | Serialised transactions over one versioned state; memory (dev/test only) or AES-256-GCM encrypted file (atomic, 0600); factory fails closed in production. |
+| `src/domain/apex-service.js` | Accounts/users/roles/invites/sessions, ownership-scoped settings/rate-card/quotes/holds, persisted idempotent decisions (APEX-016) + outbox + audit. |
+| `src/server/http-app.js` | Framework-free HTTP handler (cookie+CSRF web auth, Bearer native auth, CORS allowlist, security headers) + loopback-only `node:http` adapter. Public registration closed by default, refused in production. |
+
+Key guarantees, all tested: cross-account access is 404; client-supplied
+account/status/total/webhook fields are rejected; only Approve enqueues
+a customer send (change/reject send nothing); concurrent/replayed
+approvals enqueue exactly one outbox entry, honestly `pending` (nothing
+here sends); blocked approvals persist nothing and do not consume the
+decisionId; raw passwords/session tokens never persist; corrupt or
+wrong-key state files fail closed and are never overwritten.
 
 ## What's here
 
@@ -31,6 +53,7 @@ provider.getRouteEta({ origin, destination, departureTime? })
 //   staticDurationSeconds,            // same route without current traffic (or null)
 //   trafficDelaySeconds,              // duration - static (or null)
 //   trafficAware: true,
+//   routeGeometry,                    // { encodedPolyline, encoding } or null
 //   departureTime, estimatedArrivalTime,   // ISO strings
 //   attribution: { provider, displayText, required },
 //   cached: boolean,
@@ -54,12 +77,22 @@ All failures are `RoutingError` with a stable `code`:
 | `AUTH_FAILED` | Provider rejected the server credentials (401/403 / `REQUEST_DENIED`). |
 | `QUOTA_EXCEEDED` | 429 / `RESOURCE_EXHAUSTED` / `OVER_QUERY_LIMIT` / `OVER_DAILY_LIMIT`. |
 | `NO_ROUTE` | Provider found no route between origin and destination. |
-| `INVALID_ADDRESS` | Origin/destination invalid locally, unresolvable, or provider 400 / `ZERO_RESULTS`. |
+| `INVALID_ADDRESS` | Origin/destination invalid locally, unresolvable, provider 400 / `ZERO_RESULTS`, or geocode ambiguous (multiple results / `partial_match` — never first-picked; caller disambiguates). |
 | `INVALID_REQUEST` | Malformed request (e.g. same origin/destination, past departure). |
 | `TIMEOUT` | No response inside `timeoutMs` (default 5s, allowed 100ms–30s). |
 | `NETWORK_ERROR` | Provider unreachable. |
 | `UPSTREAM_ERROR` / `INVALID_RESPONSE` | Provider 5xx / unreadable body. |
 | `FEATURE_DISABLED` | Feature flag off on the server. |
+
+Upstream payloads are validated before use (Matrix PR3): geocode
+coordinates must be finite and in range (lat ±90, lng ±180);
+durations/distances must be finite and bounded
+(`ROUTING_RESPONSE_LIMITS`: duration ≤ 7 days, distance ≤ Earth's
+circumference) — a huge duration is a typed `INVALID_RESPONSE`, never a
+raw `RangeError`. Route geometry is requested
+(`routes.polyline.encodedPolyline`, overview quality) and returned as
+`routeGeometry` validated, or `null` when the provider omits it
+(fixture provider: always `null`, no invented line).
 
 Timeout/retry are bounded: retries only for retryable failures (timeout,
 network, 429, 5xx), capped exponential backoff, `maxRetries` default 2 and
@@ -80,7 +113,10 @@ fail immediately. Failures are never cached.
 - Flags resolve on the server only (config object or environment:
   `APEX_FEATURE_<NAME>=true|false`). Client-supplied flags are ignored, so a
   client can never enable a P2 feature for itself. Unknown features and
-  non-boolean values fail closed.
+  non-boolean values fail closed. Env reading is own-key only: inherited
+  `NODE_ENV`/`APEX_FEATURE_*` values are not configuration, and any own
+  key resembling a flag variable that is not exactly canonical (typo,
+  wrong case, extra suffix) throws `UNKNOWN_FEATURE`.
 - Enabling a P2 feature in production takes two explicit server settings:
   the feature flag plus `APEX_ALLOW_P2_FEATURES_IN_PRODUCTION=true`
   (or `allowP2InProduction: true` in config).

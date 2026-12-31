@@ -1,0 +1,26 @@
+# Apex frontend client (local wiring slice)
+
+`api-client.js` — zero-dependency ES module for the PWA/desktop shell
+and the Capacitor native shell. Local only; not wired into the live PWA.
+
+- Knows only the API base URL (https, or http on loopback for dev).
+  No integration URLs, keys or secrets in client code or config.
+- Session/CSRF tokens in memory only — nothing in web storage.
+  Web relies on the server's HttpOnly cookie; native passes the
+  keychain/keystore token via `setSessionToken()`.
+- One decision tap = one `decisionId` idempotency key, reused when
+  retrying that tap, so an approval can never send twice.
+- Errors surface as `ApexApiError` with server `code`, plain-English
+  `message`, and `issues` for blocked approvals (exact line to fix).
+
+```js
+import { createApexApiClient } from './api-client.js';
+
+const api = createApexApiClient({ baseUrl: 'https://api.example.co.uk' });
+await api.login(email, password);          // cookie set by server (web)
+const { quotes } = await api.listQuotes(); // Pending Review, whitelisted
+await api.decideQuote(quotes[0].id, { type: 'approve' });
+```
+
+Tests: `../backend/test/frontend-client.test.js` (bridged to the real
+HTTP handler in-process, no network).

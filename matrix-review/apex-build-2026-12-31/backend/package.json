@@ -1,5 +1,5 @@
 {
-  "description": "Apex P0 server-side routing/ETA adapter and feature flags. Zero dependencies.",
+  "description": "Apex P0 server-side routing/ETA, feature flags, auth and secure persistence. Zero dependencies, local only.",
   "engines": {
     "node": ">=20"
   },

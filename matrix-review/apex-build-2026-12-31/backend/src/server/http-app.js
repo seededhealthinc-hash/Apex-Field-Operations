@@ -1,0 +1,619 @@
+/**
+ * Local HTTP wiring for the Apex auth/persistence slice (APEX-014/016).
+ *
+ * Framework-free: `createApexHttpHandler` takes a plain request object
+ * and returns a plain response, so every route is testable without a
+ * socket. `createApexHttpServer` adapts it to node:http for local use;
+ * it refuses to bind a non-loopback host unless the caller explicitly
+ * passes allowNonLoopback (production hosting is a founder-gated deploy
+ * decision, not something this slice switches on).
+ *
+ * Auth transport:
+ *  - Web/PWA: HttpOnly session cookie (Secure in production,
+ *    SameSite=Lax) + CSRF token header on every mutation. The CSRF
+ *    token is returned in JSON and held in memory by the client.
+ *  - Native app: Authorization: Bearer <session token> (token kept in
+ *    OS keychain/keystore, never web storage). Bearer requests are not
+ *    cookie-ambient, so CSRF does not apply.
+ * Public registration is closed by default (paid onboarding provisions
+ * accounts); it can be enabled explicitly for local development only.
+ */
+import { createServer } from 'node:http';
+import { ApexError } from '../auth/errors.js';
+import { RateLimiter } from '../auth/rate-limit.js';
+import {
+  Environment,
+  resolveEffectiveEnvironment,
+} from '../feature-flags.js';
+
+export const SESSION_COOKIE = 'apex_session';
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
+
+function jsonResponse(status, body, extraHeaders = {}) {
+  return {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+      ...extraHeaders,
+    },
+    body: JSON.stringify(body),
+  };
+}
+
+function errorResponse(error) {
+  if (error instanceof ApexError) {
+    const headers = {};
+    if (error.retryAfterSeconds) headers['retry-after'] = String(error.retryAfterSeconds);
+    return jsonResponse(
+      error.status,
+      {
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.issues ? { issues: error.issues } : {}),
+        },
+      },
+      headers,
+    );
+  }
+  // Never leak internals (paths, stack, upstream bodies) to clients.
+  return jsonResponse(500, {
+    error: { code: 'INTERNAL_ERROR', message: 'Something went wrong. Try again.' },
+  });
+}
+
+function parseCookies(header) {
+  const cookies = {};
+  if (typeof header !== 'string') return cookies;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index <= 0) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    try {
+      cookies[name] = decodeURIComponent(value);
+    } catch {
+      cookies[name] = value;
+    }
+  }
+  return cookies;
+}
+
+function sessionCookie(token, { secure, maxAgeSeconds }) {
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function clearedCookie({ secure }) {
+  const parts = [
+    `${SESSION_COOKIE}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function createApexHttpHandler({
+  service,
+  environment,
+  allowPublicRegistration = false,
+  allowedOrigins = [],
+  maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
+  cookieSecure = undefined,
+} = {}) {
+  if (!service) throw new TypeError('createApexHttpHandler requires an ApexService.');
+  const effectiveEnvironment = resolveEffectiveEnvironment({ environment });
+  const secureCookies = cookieSecure ?? effectiveEnvironment === Environment.PRODUCTION;
+  if (allowPublicRegistration && effectiveEnvironment === Environment.PRODUCTION) {
+    throw new ApexError(
+      'PUBLIC_REGISTRATION_FORBIDDEN_IN_PRODUCTION',
+      'Public registration cannot be enabled in production; accounts are provisioned through paid onboarding.',
+      { status: 500 },
+    );
+  }
+  if (
+    !Array.isArray(allowedOrigins) ||
+    allowedOrigins.some((origin) => typeof origin !== 'string' || origin === '*')
+  ) {
+    throw new TypeError('allowedOrigins must be a list of exact origins (never "*").');
+  }
+  if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1024 || maxBodyBytes > 1024 * 1024) {
+    throw new TypeError('maxBodyBytes must be between 1KB and 1MB.');
+  }
+  const mutationLimiter = new RateLimiter({ maxAttempts: 120, windowMs: 60 * 1000 });
+
+  function corsHeaders(request) {
+    const origin = request.headers.origin;
+    if (typeof origin === 'string' && allowedOrigins.includes(origin)) {
+      return {
+        'access-control-allow-origin': origin,
+        'access-control-allow-credentials': 'true',
+        vary: 'Origin',
+      };
+    }
+    return {};
+  }
+
+  function parseBody(request) {
+    if (request.body === undefined || request.body === null || request.body === '') return {};
+    const contentType = String(request.headers['content-type'] ?? '');
+    if (!contentType.toLowerCase().startsWith('application/json')) {
+      throw new ApexError('UNSUPPORTED_MEDIA_TYPE', 'Send JSON (application/json).', {
+        status: 415,
+      });
+    }
+    const text = Buffer.isBuffer(request.body)
+      ? request.body.toString('utf8')
+      : typeof request.body === 'string'
+        ? request.body
+        : JSON.stringify(request.body);
+    if (Buffer.byteLength(text, 'utf8') > maxBodyBytes) {
+      throw new ApexError('BODY_TOO_LARGE', 'That request is too large.', { status: 413 });
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new ApexError('INVALID_JSON', 'That request was not valid JSON.', { status: 400 });
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new ApexError('INVALID_JSON', 'Send a JSON object.', { status: 400 });
+    }
+    return parsed;
+  }
+
+  function sessionTokenFrom(request) {
+    const authorization = request.headers.authorization;
+    if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
+      return { token: authorization.slice('Bearer '.length).trim(), via: 'bearer' };
+    }
+    const cookies = parseCookies(request.headers.cookie);
+    if (cookies[SESSION_COOKIE]) return { token: cookies[SESSION_COOKIE], via: 'cookie' };
+    return { token: null, via: null };
+  }
+
+  async function requireAuth(request, { mutation = false } = {}) {
+    const { token, via } = sessionTokenFrom(request);
+    const principal = await service.requirePrincipal(token);
+    if (mutation && via === 'cookie') {
+      // Cookie auth is ambient: require the CSRF header, and when an
+      // Origin is present it must be allowlisted (or same-host).
+      const origin = request.headers.origin;
+      if (typeof origin === 'string' && origin !== '') {
+        let originHost = null;
+        try {
+          originHost = new URL(origin).host;
+        } catch {
+          originHost = null;
+        }
+        const sameHost = originHost !== null && originHost === request.headers.host;
+        if (!sameHost && !allowedOrigins.includes(origin)) {
+          throw new ApexError('ORIGIN_FORBIDDEN', 'That origin cannot make changes.', {
+            status: 403,
+          });
+        }
+      }
+      if (!service.verifyCsrf(principal, request.headers['x-apex-csrf'])) {
+        throw new ApexError(
+          'CSRF_TOKEN_INVALID',
+          'Your session needs refreshing before that change can be made. Reload and try again.',
+          { status: 403 },
+        );
+      }
+    }
+    return { principal, token, via };
+  }
+
+  function wantsBearerToken(request) {
+    // The raw session token is only ever returned in JSON when a native
+    // client explicitly asks for bearer delivery (to store in the OS
+    // keychain/keystore). Web responses carry the HttpOnly cookie only,
+    // so page script can never read the token.
+    return request?.headers?.['x-apex-token-delivery'] === 'bearer';
+  }
+
+  function authSuccess(result, status = 200, request = null) {
+    const maxAgeSeconds = Math.max(
+      0,
+      Math.floor((Date.parse(result.session.expiresAt) - Date.now()) / 1000),
+    );
+    return jsonResponse(
+      status,
+      {
+        account: result.account,
+        user: result.user,
+        csrfToken: result.session.csrfToken,
+        sessionExpiresAt: result.session.expiresAt,
+        ...(wantsBearerToken(request) ? { sessionToken: result.session.token } : {}),
+      },
+      { 'set-cookie': sessionCookie(result.session.token, { secure: secureCookies, maxAgeSeconds }) },
+    );
+  }
+
+  const routes = [
+    {
+      method: 'GET',
+      pattern: /^\/health$/,
+      handler: async () => jsonResponse(200, { ok: true }),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/auth\/register$/,
+      handler: async (request) => {
+        if (!allowPublicRegistration) {
+          throw new ApexError(
+            'REGISTRATION_CLOSED',
+            'Apex accounts are set up through onboarding. Sign in, or use your invite link.',
+            { status: 403 },
+          );
+        }
+        const result = await service.provisionAccount(parseBody(request));
+        return authSuccess(result, 201, request);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/auth\/login$/,
+      handler: async (request) => {
+        const body = parseBody(request);
+        const result = await service.login({
+          email: body.email,
+          password: body.password,
+          ip: request.ip ?? 'unknown',
+        });
+        return authSuccess(result, 200, request);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/auth\/accept-invite$/,
+      handler: async (request) => {
+        const body = parseBody(request);
+        const result = await service.acceptInvite({
+          inviteToken: body.inviteToken,
+          password: body.password,
+        });
+        return authSuccess(result, 201, request);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/auth\/logout$/,
+      handler: async (request) => {
+        const { token } = await requireAuth(request, { mutation: true });
+        await service.logout(token);
+        return jsonResponse(
+          200,
+          { ok: true },
+          { 'set-cookie': clearedCookie({ secure: secureCookies }) },
+        );
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/auth\/revoke-sessions$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        const result = await service.revokeAllSessions(principal);
+        return jsonResponse(200, result, {
+          'set-cookie': clearedCookie({ secure: secureCookies }),
+        });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/auth\/change-password$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        const body = parseBody(request);
+        const result = await service.changePassword(principal, body);
+        const maxAgeSeconds = Math.max(
+          0,
+          Math.floor((Date.parse(result.session.expiresAt) - Date.now()) / 1000),
+        );
+        return jsonResponse(
+          200,
+          {
+            ok: true,
+            csrfToken: result.session.csrfToken,
+            sessionExpiresAt: result.session.expiresAt,
+            ...(wantsBearerToken(request)
+              ? { sessionToken: result.session.token }
+              : {}),
+          },
+          {
+            'set-cookie': sessionCookie(result.session.token, {
+              secure: secureCookies,
+              maxAgeSeconds,
+            }),
+          },
+        );
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/me$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request);
+        return jsonResponse(200, {
+          user: {
+            id: principal.userId,
+            accountId: principal.accountId,
+            email: principal.email,
+            displayName: principal.displayName,
+            role: principal.role,
+          },
+          account: { id: principal.accountId, businessName: principal.businessName },
+          csrfToken: principal.csrfToken,
+          sessionExpiresAt: principal.sessionExpiresAt,
+        });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/invites$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(201, await service.createInvite(principal, parseBody(request)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/settings$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request);
+        return jsonResponse(200, await service.getSettings(principal));
+      },
+    },
+    {
+      method: 'PUT',
+      pattern: /^\/settings$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(200, await service.saveSettings(principal, parseBody(request)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/rate-card$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request);
+        return jsonResponse(200, await service.getRateCard(principal));
+      },
+    },
+    {
+      method: 'PUT',
+      pattern: /^\/rate-card$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(200, await service.saveRateCard(principal, parseBody(request)));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/quotes$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(201, await service.createQuoteRecord(principal, parseBody(request)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/quotes$/,
+      handler: async (request, _match, query) => {
+        const { principal } = await requireAuth(request);
+        const statusParam = query.get('status');
+        return jsonResponse(
+          200,
+          await service.listQuotes(principal, {
+            status: statusParam === 'all' ? null : (statusParam ?? 'Pending Review'),
+            limit: query.has('limit') ? Number(query.get('limit')) : 50,
+            offset: query.has('offset') ? Number(query.get('offset')) : 0,
+          }),
+        );
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/quotes\/([^/]+)$/,
+      handler: async (request, match) => {
+        const { principal } = await requireAuth(request);
+        return jsonResponse(200, await service.getQuote(principal, decodeURIComponent(match[1])));
+      },
+    },
+    {
+      method: 'PUT',
+      pattern: /^\/quotes\/([^/]+)\/lines$/,
+      handler: async (request, match) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(
+          200,
+          await service.reviseQuoteLines(
+            principal,
+            decodeURIComponent(match[1]),
+            parseBody(request),
+          ),
+        );
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/quotes\/([^/]+)\/decision$/,
+      handler: async (request, match) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(
+          200,
+          await service.decideQuote(principal, decodeURIComponent(match[1]), parseBody(request)),
+        );
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/holds$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(201, await service.createHoldRecord(principal, parseBody(request)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/holds$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request);
+        return jsonResponse(200, await service.listHolds(principal));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/holds\/([^/]+)\/decision$/,
+      handler: async (request, match) => {
+        const { principal } = await requireAuth(request, { mutation: true });
+        return jsonResponse(
+          200,
+          await service.transitionHoldRecord(
+            principal,
+            decodeURIComponent(match[1]),
+            parseBody(request),
+          ),
+        );
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/outbox$/,
+      handler: async (request) => {
+        const { principal } = await requireAuth(request);
+        return jsonResponse(200, await service.listOutbox(principal));
+      },
+    },
+  ];
+
+  return async function handle(request) {
+    const normalized = {
+      method: String(request.method ?? 'GET').toUpperCase(),
+      url: String(request.url ?? '/'),
+      headers: Object.fromEntries(
+        Object.entries(request.headers ?? {}).map(([name, value]) => [
+          name.toLowerCase(),
+          value,
+        ]),
+      ),
+      body: request.body,
+      ip: request.ip,
+    };
+    const cors = corsHeaders(normalized);
+    try {
+      const url = new URL(normalized.url, 'http://apex.local');
+      if (normalized.method === 'OPTIONS') {
+        if (Object.keys(cors).length === 0) {
+          throw new ApexError('ORIGIN_FORBIDDEN', 'That origin is not allowed.', { status: 403 });
+        }
+        return {
+          status: 204,
+          headers: {
+            ...cors,
+            'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+            'access-control-allow-headers': 'content-type, authorization, x-apex-csrf, x-apex-token-delivery',
+            'access-control-max-age': '600',
+          },
+          body: '',
+        };
+      }
+      const pathMatches = routes.filter((route) => route.pattern.test(url.pathname));
+      if (pathMatches.length === 0) {
+        throw new ApexError('NOT_FOUND', 'Not found.', { status: 404 });
+      }
+      const route = pathMatches.find((candidate) => candidate.method === normalized.method);
+      if (!route) {
+        throw new ApexError('METHOD_NOT_ALLOWED', 'That method is not allowed here.', {
+          status: 405,
+        });
+      }
+      if (normalized.method !== 'GET') {
+        const key = `mutation:${normalized.ip ?? 'unknown'}:${url.pathname}`;
+        mutationLimiter.assertAllowed(key);
+        mutationLimiter.recordFailure(key); // counts attempts, success or not
+      }
+      const response = await route.handler(
+        normalized,
+        url.pathname.match(route.pattern),
+        url.searchParams,
+      );
+      return { ...response, headers: { ...response.headers, ...cors } };
+    } catch (error) {
+      const response = errorResponse(error);
+      return { ...response, headers: { ...response.headers, ...cors } };
+    }
+  };
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+
+/**
+ * node:http adapter for local development. Non-loopback binding requires
+ * an explicit allowNonLoopback opt-in so this slice can never quietly
+ * become a production server.
+ */
+export function createApexHttpServer(handlerOptions, { host = '127.0.0.1', allowNonLoopback = false } = {}) {
+  if (!LOOPBACK_HOSTS.has(host) && !allowNonLoopback) {
+    throw new ApexError(
+      'NON_LOOPBACK_BIND_REFUSED',
+      `Refusing to bind ${host}: this local slice binds loopback only unless allowNonLoopback is set deliberately.`,
+      { status: 500 },
+    );
+  }
+  const handle = createApexHttpHandler(handlerOptions);
+  const maxBodyBytes = handlerOptions.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    let received = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      received += chunk.length;
+      if (received > maxBodyBytes) {
+        tooLarge = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', async () => {
+      const response = tooLarge
+        ? errorResponse(
+            new ApexError('BODY_TOO_LARGE', 'That request is too large.', { status: 413 }),
+          )
+        : await handle({
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: Buffer.concat(chunks),
+            ip: req.socket.remoteAddress,
+          });
+      res.writeHead(response.status, response.headers);
+      res.end(response.body);
+    });
+    req.on('error', () => {
+      if (!res.headersSent) {
+        const response = errorResponse(new Error('request error'));
+        res.writeHead(response.status, response.headers);
+        res.end(response.body);
+      }
+    });
+  });
+  server.apexHost = host;
+  return server;
+}

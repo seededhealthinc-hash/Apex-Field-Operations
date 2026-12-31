@@ -10,6 +10,10 @@
  *    blocked with a reason and sends nothing.
  *  - "Change requested" is not terminal: after a revision the customer
  *    can still approve or reject.
+ *  - Only an applied Approve produces a customer send (APEX-016,
+ *    Matrix PR3): change and reject apply, record history and consume
+ *    their decisionId, but emit no customer-send effect and add nothing
+ *    to customerSends — on the first application and on any replay.
  *  - A supplied quote must be THIS quote (quote.id === state.quoteId);
  *    approving with a different quote's price check is blocked (D1).
  *  - Approving an incompletely priced quote is blocked (see quote.js),
@@ -259,24 +263,26 @@ export function applyDecision(state, decision = {}) {
     });
   }
 
-  const templateForDecision = {
-    approve: 'quote-approved',
-    change: 'quote-change-requested',
-    reject: 'quote-rejected',
-  };
-  const send = frozenClone({
-    type: 'customer-send',
-    template: templateForDecision[type],
-    quoteId: state.quoteId,
-    decisionId,
-    at,
-  });
+  // APEX-016 / Matrix PR3: only Approve messages the customer. A change
+  // request or a rejection is recorded for the tradesperson and sends
+  // the customer nothing — no effect, no customerSends entry — so a
+  // replay of either can never produce a send either.
+  const send =
+    type === DecisionType.APPROVE
+      ? frozenClone({
+          type: 'customer-send',
+          template: 'quote-approved',
+          quoteId: state.quoteId,
+          decisionId,
+          at,
+        })
+      : null;
 
   const nextState = frozenClone({
     ...state,
     status: targetStatus,
     processedDecisionIds: [...state.processedDecisionIds, decisionId],
-    customerSends: [...state.customerSends, send],
+    customerSends: send ? [...state.customerSends, send] : [...state.customerSends],
     history: [
       ...state.history,
       frozenClone({
@@ -290,5 +296,5 @@ export function applyDecision(state, decision = {}) {
     ],
   });
 
-  return result(nextState, { applied: true, effects: [send] });
+  return result(nextState, { applied: true, effects: send ? [send] : [] });
 }

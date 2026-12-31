@@ -31,6 +31,13 @@ import { RoutingError, RoutingErrorCode } from './routing/errors.js';
  *    reclassifying routing_eta as P1/P2, defaulting it off, marking it
  *    Coming Soon, or passing an empty/partial registry all throw, so the
  *    P0 production guard cannot be defined away.
+ *  - Environment reading is own-key only (Matrix PR3): only the env
+ *    object's own properties count, so an inherited NODE_ENV cannot
+ *    talk a production-safe process into development (and switch P0
+ *    off), and inherited APEX_FEATURE_* values are not configuration.
+ *    Any own key that looks like a feature flag but is not exactly a
+ *    canonical APEX_FEATURE_<NAME> (typo, wrong case, extra suffix)
+ *    fails as UNKNOWN_FEATURE instead of being silently ignored.
  */
 
 export const FeaturePriority = Object.freeze({ P0: 'P0', P1: 'P1', P2: 'P2' });
@@ -122,7 +129,9 @@ export function validateFeatureRegistry(registry = FEATURE_REGISTRY) {
   // not. The shipped registry trivially satisfies this.
   if (registry !== FEATURE_REGISTRY) {
     for (const [name, canonical] of Object.entries(FEATURE_REGISTRY)) {
-      const feature = registry[name];
+      // Own key required: inheriting the canonical registry through a
+      // prototype does not count as carrying the feature.
+      const feature = Object.hasOwn(registry, name) ? registry[name] : undefined;
       if (
         feature === undefined ||
         feature.priority !== canonical.priority ||
@@ -336,31 +345,63 @@ export function validateResolvedFlags(
  *   APEX_FEATURE_ROUTING_ETA=true|false
  *   APEX_FEATURE_MULTI_STOP_ROUTE_OPTIMISATION=true|false  (etc.)
  *   APEX_ALLOW_P2_FEATURES_IN_PRODUCTION=true|false
- * Unknown APEX_FEATURE_* variables are rejected rather than silently ignored,
- * so a typo cannot look like a successful enable.
+ *
+ * Own-key only (Matrix PR3): only the env object's OWN properties are
+ * configuration — an inherited NODE_ENV/APEX_FEATURE_* (prototype chain)
+ * is ignored, so it can neither switch P0 off nor talk the process out
+ * of production-safe defaults. Unknown or misspelled flag variables
+ * (any own key resembling APEX_FEATURE_… / APEX_ALLOW_P2_… that is not
+ * exactly canonical, wrong case included) are rejected rather than
+ * silently ignored, so a typo cannot look like a successful enable.
+ * Unrelated variables (PATH, GOOGLE_MAPS_API_KEY, …) are ignored.
  */
-export function featureFlagsFromEnv(env = process.env, { environment } = {}) {
+const CANONICAL_ENV_FLAG_NAMES = Object.freeze(
+  Object.fromEntries(
+    Object.keys(FEATURE_REGISTRY).map((name) => [
+      `APEX_FEATURE_${name.toUpperCase()}`,
+      name,
+    ]),
+  ),
+);
+
+export function featureFlagsFromEnv(env = process.env, options = {}) {
+  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
+    throw new FeatureFlagError(
+      'INVALID_OVERRIDES',
+      'Environment must be an object of environment variables.',
+    );
+  }
+  const { environment } = options ?? {};
   const overrides = {};
   let allowP2InProduction = false;
 
-  for (const [key, raw] of Object.entries(env)) {
+  for (const key of Object.getOwnPropertyNames(env)) {
     if (key === 'APEX_ALLOW_P2_FEATURES_IN_PRODUCTION') {
-      allowP2InProduction = parseEnvBoolean(key, raw);
+      allowP2InProduction = parseEnvBoolean(key, env[key]);
       continue;
     }
-    if (!key.startsWith('APEX_FEATURE_')) continue;
-    const name = key.slice('APEX_FEATURE_'.length).toLowerCase();
-    assertKnownFeature(name, FEATURE_REGISTRY);
-    overrides[name] = parseEnvBoolean(key, raw);
+    if (Object.hasOwn(CANONICAL_ENV_FLAG_NAMES, key)) {
+      overrides[CANONICAL_ENV_FLAG_NAMES[key]] = parseEnvBoolean(key, env[key]);
+      continue;
+    }
+    if (/^apex_feature/i.test(key) || /^apex_allow_p2/i.test(key)) {
+      throw new FeatureFlagError(
+        'UNKNOWN_FEATURE',
+        `Unknown feature flag environment variable "${key}". ` +
+          'Expected exactly APEX_FEATURE_<FEATURE_NAME> for a known feature, ' +
+          'or APEX_ALLOW_P2_FEATURES_IN_PRODUCTION.',
+      );
+    }
   }
 
   // environment/NODE_ENV go through the same fail-closed resolution as
   // everywhere else: prod variants mean production, unknown throws,
   // omitted defaults to production-safe, and a production NODE_ENV
   // (from the supplied env or the process) cannot be overridden.
+  // NODE_ENV counts only as an own property of the supplied env.
   const effectiveEnvironment = resolveEffectiveEnvironment({
     environment,
-    nodeEnv: env.NODE_ENV,
+    nodeEnv: Object.hasOwn(env, 'NODE_ENV') ? env.NODE_ENV : undefined,
   });
   return resolveFeatureFlags({
     serverOverrides: overrides,

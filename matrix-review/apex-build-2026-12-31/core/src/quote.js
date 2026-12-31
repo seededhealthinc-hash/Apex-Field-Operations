@@ -14,7 +14,12 @@
  *     Any missing/false gate fails closed back to Pending Review.
  *
  * Money is integer pence throughout. An explicit rate of 0 is a real,
- * entered price (£0); blank/null/undefined/'' is not.
+ * entered price (£0); blank/null/undefined/'' is not. Line totals are
+ * computed in integer arithmetic only — quantity as integer hundredths
+ * times integer ratePence, half-up to whole pence — never as a float
+ * product: 1.15 × 50p is exactly 57.5p and must round to 58p, where
+ * Math.round(1.15 * 50) gives 57 because the float product is
+ * 57.49999999999999 (Matrix PR3).
  *
  * Status transitions are enforced here too (Matrix D2): approve only from
  * Pending Review / Change Requested, auto-confirm only from Pending
@@ -184,9 +189,16 @@ export function inspectQuoteLines(lines) {
     }
 
     if (priced) {
-      const rawLineTotal = quantity * line.ratePence;
-      lineTotalPence = Math.round(rawLineTotal);
-      if (!Number.isFinite(rawLineTotal) || !Number.isSafeInteger(lineTotalPence)) {
+      // Integer arithmetic only (Matrix PR3): quantity is validated to
+      // at most 2 decimal places, so it is an exact count of hundredths.
+      // total pence = hundredths × ratePence / 100, rounded half-up:
+      // floor((numerator + 50) / 100). Bounds keep the numerator a safe
+      // integer (≤ 1,000,000 × 100,000,000 = 1e14 < 2^53), so no float
+      // product can shave a half-penny off (1.15 × 50p = 58p, not 57p).
+      const quantityHundredths = Math.round(quantity * 100);
+      const numerator = quantityHundredths * line.ratePence;
+      lineTotalPence = Math.floor((numerator + 50) / 100);
+      if (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(lineTotalPence)) {
         priced = false;
         lineTotalPence = null;
         issues.push({
