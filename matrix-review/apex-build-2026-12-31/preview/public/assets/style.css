@@ -124,3 +124,5 @@ nav.appbar .badge{position:absolute;top:6px;right:calc(50% - 26px);background:va
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:104px;z-index:80;background:var(--ink);color:#fff;border:2px solid var(--orange);border-radius:12px;padding:14px 20px;font-weight:750;max-width:min(92vw,560px);box-shadow:var(--shadow);text-align:center}
 @media(max-width:640px){.nav{gap:10px}nav.main{margin-left:0}.btn{width:auto}.mic-panel{padding:24px 14px}.route-stop{grid-template-columns:44px 1fr}.route-stop .moves{grid-column:2}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+
+.skip-link{position:absolute;left:-9999px;top:0;background:var(--ink);color:#fff;padding:12px 18px;z-index:100;border-radius:0 0 10px 0}.skip-link:focus{left:0}

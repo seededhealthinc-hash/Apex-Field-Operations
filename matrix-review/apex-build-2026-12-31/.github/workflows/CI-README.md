@@ -1,4 +1,13 @@
-# Apex CI — status: NOT ACTIVE YET
+# Apex CI — status: root workflow added on PR3 branch (round-10)
+
+Round-10 update: a repo-root `/.github/workflows/apex-ci.yml` was added
+**on the PR3 branch only** (`matrix-review-head-20261231`), pointing at
+`matrix-review/apex-build-2026-12-31/` tests, `contents: read`, no
+secrets/deploy. It does not exist on main and nothing was merged.
+The nested copy beside this README is retained for reference; GitHub
+ignores nested workflows. Run evidence is recorded in
+`MATRIX-SUBMISSION.md` round 10 — CI is only "verified" for a commit
+with a real green run.
 
 `apex-ci.yml` beside this file is a ready-to-use GitHub Actions workflow,
 but **it does not run today, and nothing in this tree should be described

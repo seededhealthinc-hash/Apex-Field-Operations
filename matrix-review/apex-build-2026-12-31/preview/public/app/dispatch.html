@@ -1,15 +1,16 @@
 <!DOCTYPE html>
-<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
 <title>Apex app preview — Dispatch</title><link rel="stylesheet" href="../assets/style.css"></head>
-<body class="app">
-<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data</b>. Nothing is sent to any customer. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<body class="app"><a class="skip-link" href="#main">Skip to content</a>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture account, real backend</b>. Nothing is sent to any customer. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
 <header class="site"><div class="wrap nav"><span id="logo"></span>
 <span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
 
-<main class="app-main">
+<main id="main" class="app-main">
+<div id="authPanel"></div>
+
 <div class="app-head"><div><p class="eyebrow">Dispatch</p><h1>New job</h1>
-<p class="lede" style="margin:6px 0 0">Capture the details. Speak or type the job scope.</p></div>
-<button class="btn ghost small" id="resetBtn" type="button">↺ Reset fixture data</button></div>
+<p class="lede" style="margin:6px 0 0">Capture the details. Speak or type the job scope. Submitting talks to the real backend (<code>POST /api/dispatch</code>); the quote lands at Pending Review.</p></div></div>
 
 <div class="app-cols"><div>
 <div class="mic-panel">
@@ -18,7 +19,7 @@
 <div class="wave" id="wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
 <p style="font-size:22px;font-weight:850;margin:4px 0" id="micLabel">Tap to dictate</p>
 <p style="margin:0"><button type="button" id="typeInstead" style="background:none;border:0;color:#fff;text-decoration:underline;font-weight:800;cursor:pointer;min-height:44px">Type instead</button></p>
-<p style="color:#d1d5db;font-size:13px;margin:4px 0 0" id="micNote">Voice may use your device's speech service. In this preview, if dictation is not available, a labelled fixture sentence is dropped in so you can see the flow.</p>
+<p style="color:#d1d5db;font-size:13px;margin:4px 0 0">Voice may use your device's speech service. In this preview, if dictation is not available, a labelled fixture sentence is dropped in so you can see the flow. Raw audio is never sent or stored.</p>
 </div>
 
 <form id="intakeForm" novalidate>
@@ -28,45 +29,64 @@
 <option>General Maintenance / Handyman</option></select></div>
 <div class="form-grid">
 <div class="field"><label class="lbl" for="clientName">Client name</label>
-<input type="text" id="clientName" placeholder="e.g. Fixture customer F" autocomplete="off"></div>
+<input type="text" id="clientName" placeholder="e.g. Fixture Customer" autocomplete="off"></div>
 <div class="field"><label class="lbl" for="clientPhone">Mobile</label>
-<input type="tel" id="clientPhone" placeholder="e.g. 07911 123456" autocomplete="off"></div>
-<div class="field"><label class="lbl" for="siteAddress">Job location / postcode</label>
-<input type="text" id="siteAddress" placeholder="e.g. Hammersmith W6" autocomplete="off"></div>
+<input type="tel" id="clientPhone" placeholder="e.g. 07000 000000" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="siteAddress">Job address</label>
+<input type="text" id="siteAddress" placeholder="e.g. 1 Fixture Street" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="sitePostcode">Job postcode</label>
+<input type="text" id="sitePostcode" placeholder="e.g. SW6 1AA" autocomplete="off"></div>
 <div class="field"><label class="lbl" for="jobTitle">Job in a few words</label>
 <input type="text" id="jobTitle" placeholder="e.g. Replace kitchen tap" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="originAddress">Your base address (for travel time)</label>
+<input type="text" id="originAddress" placeholder="e.g. 2 Fixture Base Road, SW6 2BB" autocomplete="off"></div>
 </div>
 <div class="field"><label class="lbl" for="jobNotes">Job scope &amp; parts — check the words before sending</label>
 <textarea id="jobNotes" rows="4" placeholder="Tap the mic and speak: scope, hours on the tools, materials needed… or just type it here."></textarea>
 <p class="hint">Whatever lands here is yours to edit. Nothing is drafted until you press the button below.</p></div>
 
-<details class="ledger"><summary>📅 Appointment &amp; optional details</summary>
+<details class="ledger" open><summary>£ Price lines — blank means no price</summary>
+<div class="form-grid" style="padding-top:10px">
+<div class="field"><label class="lbl" for="labourQty">Labour hours</label>
+<input type="number" id="labourQty" min="0" step="0.25" value="1" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="labourRate">Labour rate (£/hr, blank = no price)</label>
+<input type="number" id="labourRate" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="partsRate">Parts (£, blank = no price)</label>
+<input type="number" id="partsRate" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+</div>
+<p class="hint" id="rateCardNote">Your saved rate card loads from the backend after sign-in. A blank rate is never guessed and never shown as £0 — type 0 only if it is genuinely free.</p>
+</details>
+
+<details class="ledger" open><summary>📅 Appointment &amp; optional details</summary>
 <div class="form-grid" style="padding-top:10px">
 <div class="field"><label class="lbl" for="appointmentTime">Appointment time</label>
 <input type="datetime-local" id="appointmentTime"></div>
 <div class="field"><label class="lbl" for="clientEmail">Customer email (optional)</label>
-<input type="email" id="clientEmail" placeholder="customer@example.com" autocomplete="off"></div>
+<input type="email" id="clientEmail" placeholder="customer@fixture.example.co.uk" autocomplete="off"></div>
 <div class="field"><label class="lbl" for="photoInput">Photo (optional, filename only)</label>
 <input type="file" id="photoInput" accept="image/*"></div>
-</div></details>
+</div>
+<p class="hint">No appointment time? The quote waits at Pending Review and is logged as Hold — nothing is booked or promised. A job that fails a booking check (area, hours, capacity, travel) gets a provisional hold in Holds.</p></details>
 
 <p class="notice err" id="formError" hidden role="alert"></p>
-<button class="btn" type="submit" style="width:100%;font-size:18px;padding:16px">→ Send to quote engine</button>
+<p class="notice info" id="formResult" hidden role="status" aria-live="polite"></p>
+<button class="btn" id="submitBtn" type="submit" style="width:100%;font-size:18px;padding:16px">→ Send to quote engine</button>
 <p style="text-align:center;font-weight:800;margin:14px 0 0">⛨ Pending Review — you approve first.</p>
-<p class="hint" style="text-align:center">The draft lands in Quotes at Pending Review. Nothing goes to the customer until you approve it there.</p>
+<p class="hint" style="text-align:center">The draft lands in Quotes at Pending Review. Nothing goes to the customer until you approve it there. Travel time in this preview comes from the labelled fixture ETA provider, not live Maps.</p>
 </form>
 </div>
 
 <aside class="card" aria-label="What happens next">
 <h3>What happens next</h3>
 <ol style="padding-left:20px;margin:10px 0">
-<li style="margin-bottom:10px">A draft quote is made from <strong>your rate card</strong> in Settings.</li>
-<li style="margin-bottom:10px">Blank rate? That line has <strong>no price</strong>. It is never guessed.</li>
+<li style="margin-bottom:10px">The backend drafts the quote from the lines above and your saved settings.</li>
+<li style="margin-bottom:10px">Blank rate? That line has <strong>no price</strong>. It is never guessed, and approval stays blocked until you price it.</li>
 <li style="margin-bottom:10px">The quote waits at <span class="pill pending">⛨ Pending Review</span></li>
 <li>You approve, ask for a change, or reject it in Quotes.</li></ol>
 <div class="perf" style="border-top:3px dashed var(--line);margin:16px -22px"></div>
-<p class="hint">Stuck? In the live service, support is one email away and answers within one working day.</p>
+<p class="hint">Apex plan: <strong>£495 setup + £79/month</strong> through <strong>Levy &amp; Loom</strong>. Apex never holds customer money.</p>
 </aside></div>
+
 </main>
 
 <nav class="appbar" aria-label="App"><div class="inner">
@@ -77,13 +97,31 @@
 <a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
 </div></nav>
 
-<script src="../assets/apex.js"></script>
-<script>
-document.getElementById('logo').innerHTML = logoHTML('../index.html');
-let state = load(); paintBadges(state);
-document.getElementById('resetBtn').addEventListener('click', () => {
-  state = resetFixtures(); paintBadges(state); toast('Fixture data reset. Nothing was sent anywhere.');
+<script type="module">
+
+import { api, bootAppPage, esc, poundsToPence, penceToPoundsInput, toast, errorText, paintBadgesFromApi } from '../assets/app-api.js';
+
+let signedIn = false;
+// One intake key per submission attempt: a retry after a lost response
+// reuses the same key so the backend reconciles instead of duplicating.
+let intakeKey = null;
+const newIntakeKey = () => 'intake-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
+
+bootAppPage({
+  onReady: async () => {
+    signedIn = true;
+    try {
+      const { rateCard } = await api.getRateCard();
+      if (rateCard && Number.isInteger(rateCard.hourlyRatePence)) {
+        document.getElementById('labourRate').value = penceToPoundsInput(rateCard.hourlyRatePence);
+        document.getElementById('rateCardNote').textContent =
+          'Labour rate prefilled from your saved rate card (backend). Clear it for no price — blank is never guessed.';
+      }
+    } catch { /* rate card is optional prefill; submit still works */ }
+  },
+  onSignedOut: () => { signedIn = false; },
 });
+
 const notes = document.getElementById('jobNotes'), micBtn = document.getElementById('micBtn'),
       micLabel = document.getElementById('micLabel'), wave = document.getElementById('wave');
 document.getElementById('typeInstead').addEventListener('click', () => notes.focus());
@@ -92,7 +130,7 @@ let recognition = null, listening = false;
 micBtn.addEventListener('click', () => {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (listening && recognition) { recognition.stop(); return; }
-  if (!SR) { // honest fallback, clearly labelled — never pretend to have heard
+  if (!SR) {
     wave.classList.add('live'); micLabel.textContent = 'No dictation in this browser — fixture sentence:';
     setTimeout(() => { notes.value = FIXTURE_DICTATION; wave.classList.remove('live');
       micLabel.textContent = 'Tap to dictate'; notes.focus();
@@ -111,25 +149,59 @@ micBtn.addEventListener('click', () => {
     micLabel.textContent = 'Tap to dictate'; };
   recognition.start();
 });
-document.getElementById('intakeForm').addEventListener('submit', e => {
+
+document.getElementById('intakeForm').addEventListener('submit', async e => {
   e.preventDefault();
   const v = id => document.getElementById(id).value.trim();
   const err = document.getElementById('formError');
-  const missing = [['clientName','client name'],['siteAddress','job location / postcode'],['jobNotes','job scope']]
+  const result = document.getElementById('formResult');
+  const fail = msg => { err.hidden = false; err.textContent = msg; };
+  err.hidden = true; result.hidden = true;
+  if (!signedIn) { fail('Sign in first (panel above) — dispatch talks to the real backend. Nothing was drafted.'); return; }
+  const missing = [['clientName','client name'],['siteAddress','job address'],['sitePostcode','job postcode'],['jobNotes','job scope']]
     .filter(([id]) => !v(id)).map(([, l]) => l);
-  if (missing.length) { err.hidden = false;
-    err.textContent = 'Still needed: ' + missing.join(', ') + '. Nothing was drafted.'; return; }
-  err.hidden = true;
-  const rate = state.settings.rate === '' ? null : Number(state.settings.rate);
-  const id = 'Q-' + (1043 + state.quotes.length);
-  state.quotes.unshift({ id, fixture:true, customer:v('clientName'), trade:v('tradeType'),
-    title:v('jobTitle') || 'New job (fixture)', scope:v('jobNotes'),
-    postcode:v('siteAddress'), when:v('appointmentTime') || 'No appointment set (fixture)',
-    status:'Pending Review', age:'Just now',
-    lines:[ {label:'Labour', qty:1, rate:rate, unit:'hr'},
-            {label:'Parts', qty:1, rate:null, unit:'item'} ] });
-  state.route.unshift(id); save(state);
-  toast('Draft ' + id + ' is at Pending Review in Quotes. Nothing sent to the customer.');
-  setTimeout(() => { location.href = 'quotes.html?quote=' + id; }, 1100);
+  if (missing.length) { fail('Still needed: ' + missing.join(', ') + '. Nothing was drafted.'); return; }
+  const labourRate = poundsToPence(v('labourRate'));
+  const partsRate = poundsToPence(v('partsRate'));
+  if (labourRate === undefined || partsRate === undefined) {
+    fail('Rates must be £0 or more, or blank for no price. Nothing was drafted.'); return;
+  }
+  const qty = Number(v('labourQty'));
+  if (!Number.isFinite(qty) || qty <= 0) { fail('Labour hours must be more than 0. Nothing was drafted.'); return; }
+  if (!intakeKey) intakeKey = newIntakeKey();
+  const btn = document.getElementById('submitBtn');
+  btn.disabled = true;
+  try {
+    const submitted = await api.submitDispatch({
+      source: 'manual',
+      customer: { name: v('clientName'), email: v('clientEmail') || null, phone: v('clientPhone') || null },
+      job: { trade: v('tradeType'), summary: (v('jobTitle') ? v('jobTitle') + ' — ' : '') + v('jobNotes').slice(0, 400),
+        siteAddress: v('siteAddress'), sitePostcode: v('sitePostcode'),
+        appointmentAt: v('appointmentTime') || null, appointmentTimeZone: 'Europe/London',
+        photoFilename: document.getElementById('photoInput').files?.[0]?.name || null },
+      originAddress: v('originAddress') || null,
+      lines: [
+        { description: 'Labour', quantity: qty, ratePence: labourRate },
+        { description: 'Parts', quantity: 1, ratePence: partsRate },
+      ],
+    }, { intakeKey });
+    const d = submitted.dispatch, q = d.quote;
+    intakeKey = null; // next job gets a fresh key
+    const eta = d.eta
+      ? ' Travel time: ' + Math.round((d.eta.durationSeconds || 0) / 60) + ' min via ' +
+        esc(d.eta.provider) + ' provider' + (d.eta.provider === 'fixture' ? ' (fixture, not live Maps)' : '') + '.'
+      : ' No travel time was worked out — none is invented.';
+    result.hidden = false;
+    result.innerHTML = 'Quote <strong>' + esc(q.id) + '</strong> is <strong>' + esc(q.status) + '</strong>' +
+      (d.hold ? ' with a provisional hold (see Holds)' : d.branch === 'hold' ? ' (logged as Hold — no appointment yet)' : '') + '.' + eta +
+      ' Nothing has been sent to the customer. <a href="quotes.html?quote=' + encodeURIComponent(q.id) + '">Review it in Quotes</a>.';
+    toast('Draft at Pending Review in Quotes. Nothing sent to the customer.');
+    await paintBadgesFromApi();
+  } catch (error) {
+    // Keep intakeKey: retrying reuses it, so a lost response reconciles
+    // to the original job instead of creating a duplicate.
+    fail(errorText(error, 'Dispatch did not go through. Nothing was drafted — press again to retry safely.'));
+  } finally { btn.disabled = false; }
 });
+
 </script></body></html>

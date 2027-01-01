@@ -553,6 +553,21 @@ export function createApexApiClient(options = {}) {
       return sessionToken !== null;
     },
 
+    /**
+     * Preview/onboarding registration. The production handler refuses
+     * public registration (403 REGISTRATION_CLOSED); accounts there are
+     * provisioned through onboarding/invites. The password is sent once
+     * over the API and never stored or logged by this client; web
+     * sessions stay in the HttpOnly cookie (tokenDelivery 'cookie').
+     */
+    async register({ businessName, displayName, email, password } = {}) {
+      return request(
+        'POST',
+        '/auth/register',
+        { businessName, displayName, email, password },
+        tokenDelivery === 'bearer' ? { 'x-apex-token-delivery': 'bearer' } : {},
+      );
+    },
     async login(email, password) {
       return request(
         'POST',
@@ -692,6 +707,10 @@ export function createApexApiClient(options = {}) {
     },
     getPaymentPlan() {
       return request('GET', '/payments/plan');
+    },
+    /** Queued customer/integration sends for this account (read-only). */
+    listOutbox() {
+      return request('GET', '/outbox');
     },
     async createHold(hold) {
       const payload = await request('POST', '/holds', hold);

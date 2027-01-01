@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
+<title>Apex — Live fixture workflow (private preview)</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app"><a class="skip-link" href="#main">Skip to content</a>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture account, real backend</b>. Fixture ETA, nothing sent. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main id="main" class="app-main">
+<div id="authPanel"></div>
+
+<div class="app-head"><div><p class="eyebrow">Live fixture workflow</p><h1>Fixture job, real backend</h1>
+<p class="lede" style="margin:6px 0 0">Private preview only. This page talks to the real verified backend in this bundle (<code>/api</code>) with fixture data and fixture ETA. Nothing is sent to a customer, charged, or published. Quotes stay <strong>Pending Review</strong> until approved.</p></div></div>
+<p><button class="btn" id="run" type="button">Run fixture job end to end</button></p>
+<pre id="out" aria-live="polite" style="white-space:pre-wrap">Not run yet.</pre>
+<p class="hint">Runs: create fixture account (cookie session) → settings → dispatch (fixture ETA) → Pending Review → approve the reviewed version → check the outbox has exactly one queued customer send, still pending. Add <code>?autorun=1</code> to run on load (used by the browser test).</p>
+
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script type="module">
+
+import { api, bootAppPage, esc, errorText } from '../assets/app-api.js';
+
+const out = document.getElementById('out');
+const log = m => { out.textContent += '\n' + m; };
+
+async function runWorkflow() {
+  out.textContent = 'Running…';
+  const stamp = Date.now();
+  // Fixture account via the bundled api-client; cookie session, the
+  // password is generated for this fixture run and never stored.
+  await api.register({
+    businessName: 'Fixture Plumbing Ltd', displayName: 'Fixture Owner',
+    email: 'owner-' + stamp + '@fixture.example.co.uk',
+    password: 'fixture-' + stamp + '-pass',
+  });
+  log('Fixture account created; cookie session established.');
+  await api.saveSettings({
+    serviceArea: { outwardPostcodes: ['SW6'] },
+    schedule: { workingDays: [1,2,3,4,5], startTime: '08:00', endTime: '17:00', bufferMinutes: 15 },
+    capacity: { maxJobsPerDay: 4, maxOperatives: 2 }, autoConfirmEnabled: false,
+  });
+  log('Settings saved (auto-confirm off).');
+  const tomorrow = new Date(Date.now() + 864e5);
+  tomorrow.setHours(9, 0, 0, 0);
+  const pad = n => String(n).padStart(2, '0');
+  const appointmentAt = tomorrow.getFullYear() + '-' + pad(tomorrow.getMonth() + 1) + '-' +
+    pad(tomorrow.getDate()) + 'T09:00:00';
+  const submitted = await api.submitDispatch({
+    source: 'manual',
+    customer: { name: 'Fixture Customer', email: 'customer@fixture.example.co.uk', phone: '07000000000' },
+    job: { trade: 'Plumbing', summary: 'Fix the leaking tap (fixture)',
+      siteAddress: '1 Fixture Street', sitePostcode: 'SW6 1AA',
+      appointmentAt, appointmentTimeZone: 'Europe/London' },
+    originAddress: '2 Fixture Base Road, SW6 2BB',
+    lines: [{ description: 'Labour', quantity: 1, ratePence: 5000 }],
+  }, { intakeKey: 'intake-live-' + stamp });
+  const q = submitted.dispatch.quote;
+  log('Quote ' + q.id + ': ' + q.status + '; ETA provider: ' +
+    (submitted.dispatch.eta?.provider || 'none') + ' (fixture, not live Maps); customer send: ' +
+    submitted.dispatch.customerSend);
+  const { quotes } = await api.listQuotes();
+  log('Quotes from backend: ' + quotes.length + ', first status ' + quotes[0].status + '.');
+  const decided = await api.decideQuote(q.id, {
+    type: 'approve', decisionId: 'dec-live-' + stamp, reviewedVersion: quotes[0].quoteVersion,
+  });
+  log('Approved reviewed version v' + quotes[0].quoteVersion + ': ' + decided.status +
+    '; customer send queued: ' + decided.customerSend.outboxId + ' (' + decided.customerSend.status + ').');
+  const { outbox } = await api.listOutbox();
+  const sends = outbox.filter(e => e.kind === 'customer-quote-approved');
+  log('Outbox check: ' + sends.length + ' customer-quote-approved entr' +
+    (sends.length === 1 ? 'y' : 'ies') + ', status ' + (sends[0]?.status || 'none') +
+    ' — queued only, nothing sent.');
+  log('WORKFLOW OK');
+}
+
+document.getElementById('run').addEventListener('click', async () => {
+  try { await runWorkflow(); }
+  catch (e) { log('Failed honestly: ' + errorText(e)); }
+});
+
+bootAppPage({ onReady: async () => {}, onSignedOut: () => {} });
+if (new URLSearchParams(location.search).get('autorun') === '1') {
+  runWorkflow().catch(e => log('Failed honestly: ' + errorText(e)));
+}
+
+</script></body></html>

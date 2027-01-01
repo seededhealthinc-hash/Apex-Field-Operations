@@ -150,3 +150,21 @@ test('network failure is an honest ApexApiError, outcome not misclaimed', async 
       error.outcomeUnknown === false,
   );
 });
+
+test('register + listOutbox go through the real handler (round-10 page binding)', async () => {
+  const { client, calls } = bridgedClient();
+  const registered = await client.register({
+    businessName: 'Fixture Plumbing Ltd',
+    displayName: 'Fixture Owner',
+    email: 'register@fixture.example.co.uk',
+    password: 'fixture-pass-1234',
+  });
+  assert.ok(registered.sessionToken, 'bearer delivery returns token for native keychain');
+  assert.equal(registered.account.businessName, 'Fixture Plumbing Ltd');
+  client.setSessionToken(registered.sessionToken);
+  const { outbox } = await client.listOutbox();
+  assert.deepEqual(outbox, [], 'new account outbox is empty, nothing queued or sent');
+  const paths = calls.map((c) => new URL(c.url).pathname);
+  assert.ok(paths.includes('/auth/register'), 'register hits /auth/register');
+  assert.ok(paths.includes('/outbox'), 'listOutbox hits /outbox');
+});

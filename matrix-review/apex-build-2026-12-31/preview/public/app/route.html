@@ -1,26 +1,30 @@
 <!DOCTYPE html>
-<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
 <title>Apex app preview — Route</title><link rel="stylesheet" href="../assets/style.css"></head>
-<body class="app">
-<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data</b>. No live map, no invented travel times. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<body class="app"><a class="skip-link" href="#main">Skip to content</a>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture account, real backend</b>. No live map, no invented travel times. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
 <header class="site"><div class="wrap nav"><span id="logo"></span>
 <span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
 
-<main class="app-main">
+<main id="main" class="app-main">
+<div id="authPanel"></div>
+
 <div class="app-head"><div><p class="eyebrow">Route</p><h1>Today's run, in order</h1>
-<p class="lede" style="margin:6px 0 0">Your jobs in the order you will do them. Move them up or down — the order sticks.</p></div></div>
+<p class="lede" style="margin:6px 0 0">Built from backend quotes and holds (<code>GET /api/quotes</code> + <code>GET /api/holds</code>), ordered by appointment time.</p></div></div>
 
 <div class="notice" style="margin-bottom:22px" role="note">
 <strong>Route and travel time are launch-essential — and not live in this preview.</strong>
 Live routing is being wired to Google Maps before launch. Until it is checked working,
-Apex shows <strong>no travel time and no ETA</strong> rather than making one up. That gap is
-named here on purpose; it is not hidden behind a badge.
+Apex shows <strong>no live travel time and no live ETA</strong> rather than making one up.
+Where the backend recorded a fixture ETA at dispatch, it is labelled fixture below.
+That gap is named here on purpose; it is not hidden behind a badge.
 </div>
 
+<p class="notice err" id="pageError" hidden role="alert"></p>
 <div class="app-cols">
 <div>
-<div id="stops" aria-label="Today's jobs in order"></div>
-<p class="hint">Order is saved in this browser (fixture). In the live service the run is built from confirmed jobs and holds, with real travel legs between them.</p>
+<div id="stops" aria-label="Jobs in order"><p class="notice info">Sign in above to load the run from the backend.</p></div>
+<p class="hint">Order comes from appointment times on the backend. In the live service the run is built from confirmed jobs and holds, with real travel legs between them.</p>
 </div>
 
 <aside class="card" aria-label="Schematic of the run">
@@ -36,6 +40,7 @@ named here on purpose; it is not hidden behind a badge.
 </ul>
 </aside>
 </div>
+
 </main>
 
 <nav class="appbar" aria-label="App"><div class="inner">
@@ -46,37 +51,57 @@ named here on purpose; it is not hidden behind a badge.
 <a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
 </div></nav>
 
-<script src="../assets/apex.js"></script>
-<script>
-document.getElementById('logo').innerHTML = logoHTML('../index.html');
-let state = load();
-function stops() {
-  return state.route.map(id => state.quotes.find(q => q.id === id)).filter(Boolean);
+<script type="module">
+
+import { api, bootAppPage, esc, errorText, whenText } from '../assets/app-api.js';
+
+function showError(error) {
+  const el = document.getElementById('pageError');
+  el.hidden = false;
+  el.textContent = errorText(error);
 }
-function render() {
-  paintBadges(state);
-  const list = stops();
-  document.getElementById('stops').innerHTML = list.map((q, i) =>
-    (i > 0 ? '<p class="hint" style="margin:2px 0 12px 66px">↓ travel leg — <strong>time not available in preview</strong> (live Maps wiring is launch-essential work)</p>' : '') +
-    '<div class="route-stop"><div class="stop-no" aria-hidden="true">' + (i + 1) + '</div>' +
-    '<div><strong>' + esc(q.title) + '</strong> <span class="tape">FIXTURE</span><br>' +
-    esc(q.customer) + ' · ' + esc(q.postcode) + '<br>' +
-    '<span style="color:var(--muted)">' + esc(q.when) + ' · ' + esc(q.status) + '</span></div>' +
-    '<div class="moves" style="display:flex;gap:8px">' +
-    '<button type="button" class="icon-btn" data-move="-1" data-i="' + i + '" ' + (i === 0 ? 'disabled' : '') +
-      ' aria-label="Move ' + esc(q.title) + ' earlier">↑</button>' +
-    '<button type="button" class="icon-btn" data-move="1" data-i="' + i + '" ' + (i === list.length - 1 ? 'disabled' : '') +
-      ' aria-label="Move ' + esc(q.title) + ' later">↓</button></div></div>').join('')
-    || '<p class="notice info">No jobs on the run yet. Add one on Dispatch.</p>';
 
-  document.querySelectorAll('[data-move]').forEach(b => b.addEventListener('click', () => {
-    const i = Number(b.dataset.i), j = i + Number(b.dataset.move);
-    [state.route[i], state.route[j]] = [state.route[j], state.route[i]];
-    save(state); render();
-    toast('Run order updated (fixture). Travel times stay blank until live routing is wired.');
-  }));
+async function load() {
+  const [quotesRes, holdsRes] = await Promise.all([
+    api.listQuotes({ status: 'all', limit: 50, offset: 0 }),
+    api.listHolds(),
+  ]);
+  const holdByQuote = {};
+  for (const h of holdsRes.holds) {
+    if (!holdByQuote[h.quoteId]) holdByQuote[h.quoteId] = h;
+  }
+  const stops = quotesRes.quotes
+    .filter(q => q.status !== 'Rejected')
+    .map(q => ({ q, hold: holdByQuote[q.id] || null }))
+    .sort((a, b) => String(a.q.appointmentStartsAt || a.hold?.slot?.startsAt || '9999')
+      .localeCompare(String(b.q.appointmentStartsAt || b.hold?.slot?.startsAt || '9999')));
+  render(stops);
+}
 
-  const pts = list.map((q, i) => [60 + (i % 2) * 190, 46 + i * 78]);
+function etaText(hold) {
+  const eta = hold?.gateSnapshot?.eta;
+  if (!eta || !Number.isFinite(eta.durationSeconds)) {
+    return 'travel leg — <strong>time not available in preview</strong> (live Maps wiring is launch-essential work)';
+  }
+  const mins = Math.round(eta.durationSeconds / 60);
+  return 'travel leg — ' + mins + ' min via ' + esc(eta.provider || 'unknown') + ' provider' +
+    (eta.provider === 'fixture' ? ' (<strong>fixture ETA, not live Maps</strong>)' : '');
+}
+
+function render(stops) {
+  const box = document.getElementById('stops');
+  if (!stops.length) {
+    box.innerHTML = '<p class="notice info">No jobs on the run yet. Add one on Dispatch — it loads here from the backend.</p>';
+  } else {
+    box.innerHTML = stops.map(({ q, hold }, i) =>
+      (i > 0 ? '<p class="hint" style="margin:2px 0 12px 66px">↓ ' + etaText(hold) + '</p>' : '') +
+      '<div class="route-stop"><div class="stop-no" aria-hidden="true">' + (i + 1) + '</div>' +
+      '<div><strong>' + esc(q.summary || 'Job') + '</strong> <span class="tape">BACKEND</span><br>' +
+      esc(q.customerName) + ' · ' + esc(q.sitePostcode || '') + '<br>' +
+      '<span style="color:var(--muted)">' + esc(whenText(q.appointmentStartsAt || hold?.slot?.startsAt || q.appointmentAt)) +
+      ' · ' + esc(q.status) + (hold ? ' · hold: ' + esc(hold.status) : '') + '</span></div></div>').join('');
+  }
+  const pts = stops.map((s, i) => [60 + (i % 2) * 190, 46 + i * 78]);
   document.getElementById('schematic').innerHTML =
     '<rect x="4" y="4" width="312" height="292" rx="14" fill="#ece7da" stroke="#d8d2c4" stroke-width="2"/>' +
     (pts.length > 1 ? '<polyline points="' + pts.map(p => p.join(',')).join(' ') +
@@ -85,7 +110,12 @@ function render() {
       '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="21" fill="#111827" stroke="#F97316" stroke-width="4"/>' +
       '<text x="' + p[0] + '" y="' + (p[1] + 7) + '" text-anchor="middle" fill="#fff" font-size="19" font-weight="900">' + (i + 1) + '</text>' +
       '<text x="' + (p[0] + (i % 2 ? -32 : 32)) + '" y="' + (p[1] + 5) + '" text-anchor="' + (i % 2 ? 'end' : 'start') +
-      '" fill="#111827" font-size="13" font-weight="700">' + esc(list[i].postcode) + '</text>').join('');
+      '" fill="#111827" font-size="13" font-weight="700">' + esc(stops[i].q.sitePostcode || '') + '</text>').join('');
 }
-render();
+
+bootAppPage({
+  onReady: async () => { try { await load(); } catch (e) { showError(e); } },
+  onSignedOut: () => {},
+});
+
 </script></body></html>

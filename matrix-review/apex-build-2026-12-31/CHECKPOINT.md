@@ -113,3 +113,53 @@ backend /api loopback, fixture ETA, full fixture workflow 2/2,
 page checks 138/138, core 87/87 backend 181/181. CI workflow local
 nested (will not run until repo-root move approved), CI unverified.
 Maps key/billing linked 31 Dec, not used in bundle. Launch NOT READY.
+
+## Update — Workstream C backend/integrations + Maps evidence (1 Jan 2027)
+- Tests re-run this run, mocked/fixture only, no network/key/spend/live activation: core 87/87, backend 181/181, preview page checks 138/138 + fixture workflow 2/2.
+- Maps: console evidence on record 31 Dec 2026 (browser report, memory/2027-01-01.md L20): project Apex Field Operations `solid-clone-510220-c5`, seededhealthltd@gmail.com, billing linked to My Billing Account after Default Gemini Project billing disabled (approved), Maps JavaScript/Routes/Geocoding enabled, key "Apex Maps" Available, API-restricted to those 3, no application restriction, value never exposed/recorded, no live API test call made. This subagent has no live-browser access, so no fresh console re-check was done and no billable call/activation was made; parent/browser agent must do a read-only console re-verify if fresh evidence is required. Backend adapter reads key only from GOOGLE_MAPS_API_KEY env, fails closed NO_API_KEY, never hardcoded/logged; preview bundle does not use the key (fixture ETA).
+- ServiceM8/Xero: Make 9046239 OFF (24 Dec browser evidence, filter fault). Code contracts only: `backend/src/integrations/contracts.js` scenarioId 9046239, builders throw unless Approved/Auto-confirmed, Xero DRAFT-only send:false enforced, range/variable/incomplete = no invoice, secret-shaped fields refused, outbox worker has no live transport by default. Nothing switched on, nothing sent.
+- Launch NOT READY: real Maps route/ETA provider test gated on founder approval, 9046239 fix+APEX-TEST, live integrations/production/publish gated, Matrix release gate not passed (round-8 VERIFIED local, PARTIAL product).
+
+## Update — Workstream B live page (1 Jan 2027)
+preview/public/app/live.html: browser runs fixture job through real
+/api (register→settings→dispatch→Pending Review, fixture ETA labelled,
+nothing sent). Preview tests 138/138 + fixture workflow 2/2 re-run.
+Core 87/87, backend 181/181 re-run same day. CI workflow local nested
+.github/workflows/apex-ci.yml, unverified until repo-root move.
+Launch NOT READY, Matrix retest of changed head still required.
+
+## Update — Round-10 page-by-page API binding (Builder, 1 Jan 2027)
+- Matrix round-9 VERIFIED local preview/API slice, PARTIAL, NOT release
+  clearance (comment 8285634946, head 179c0fa). Next priority executed:
+  final page-by-page API binding + browser workflow + CI + handover
+  reconciliation. Builder does not claim clearance. Launch NOT READY.
+- Pages bound to real /api via preview/public/assets/app-api.js ->
+  api-client.js (cookie session, /me CSRF memory-only, sign-in/fixture
+  register panel per page, password fields cleared, never stored):
+  dispatch submit (intakeKey reuse, fixture ETA labelled), quotes
+  list/detail/revise/decide (approve reviewedVersion, incomplete price
+  blocks in page + backend), holds list/decide, route from backend
+  quotes/holds (fixture ETA labelled, no fake live Maps), settings +
+  rate card get/save, live.html extended to approve + outbox check.
+  No browser-storage state anywhere; apex.js slimmed to website logo.
+  api-client gained register() + listOutbox() (both copies identical).
+- Tests (Builder run): core 87/87, backend 182/182 (+1 register/outbox),
+  preview page checks 149/149, preview node tests 16/16 (fixture
+  workflow 5 incl. cookie/CSRF, incomplete-price block, holds flow;
+  page/API binding 11). Browser workflow: real headless Chromium
+  (Playwright-cache build) drove settings register/save -> dispatch ->
+  quotes blocked-then-approve -> exactly one pending outbox send ->
+  outside-area hold -> alternative -> cancel -> route -> live autorun:
+  10/10 PASS (preview/test/browser-workflow.mjs).
+- CI: repo-root .github/workflows/apex-ci.yml added on PR3 branch only
+  (contents:read, no secrets/deploy, triggers scoped to PR3 head/base
+  branches, tests under matrix-review/apex-build-2026-12-31/). Not on
+  main, no merge. Run evidence recorded after push in
+  MATRIX-SUBMISSION.md round 10.
+- Handover: SHA256 manifest of canonical source generated at the new
+  committed head (HANDOVER-MANIFEST-ROUND10.md); handover v3
+  (53b50505 / Drive zip) predates this slice and needs v4. Codex
+  consumption not claimed; Codex native (PR4) untouched.
+- Still gated/unverified: real Maps provider test, production
+  integrations (Make/ServiceM8/Xero OFF), native/device, publish/
+  spend/live founder decisions. No merge/deploy/publish/store.

@@ -844,3 +844,74 @@ Launch NOT READY, no release clearance claimed.
 
 Requested Matrix action: retest integrated bundle + fixture workflow
 on new PR3 head. No merge, production write, deployment or spend.
+
+## Round 10 — page-by-page API binding + browser workflow + root CI (1 Jan 2027)
+
+Matrix round-9 verdict: VERIFIED local preview/API slice, PARTIAL
+product, NOT release clearance (comment 8285634946 at head 179c0fa).
+Next retest requested: final page-by-page API binding (auth, dispatch,
+quotes, holds, route, settings), actual browser workflow with fixture
+data and outbox checks, handover hashes reconciled against exact
+committed source, CI/device evidence. Real Maps and production
+integrations remain separate gated tests. No merge/deploy/publish.
+
+Done on this PR3 branch (Builder; no clearance claimed):
+- Auth: every app page boots via GET /api/me (HttpOnly cookie session,
+  CSRF token memory-only in the bundled api-client). Signed-out pages
+  show a sign-in + clearly-labelled fixture-register panel (register
+  open in preview server only; production handler refuses it).
+  Passwords are password-field only, sent once, cleared, never stored
+  or logged. api-client gained register() + listOutbox(); the bundled
+  copy is byte-identical to frontend/api-client.js (tested).
+- Dispatch: POST /api/dispatch via api-client, one intakeKey per
+  attempt reused on retry, rate-card prefill, blank rate = no price,
+  fixture ETA labelled, Pending Review / provisional-hold result.
+- Quotes: GET /api/quotes + /api/quotes/:id, line revision via
+  PUT lines, decisions via POST decision; approve disabled while price
+  incomplete and carries reviewedVersion = version on screen; backend
+  also blocks incomplete approval (409, decisionId unconsumed).
+- Holds: GET /api/holds + POST decision (confirm/alternative/cancel),
+  gate blocks surface honestly, transitionId reused on retry.
+- Route: built from GET /api/quotes + /api/holds ordered by
+  appointment; fixture ETA labelled where recorded, otherwise no time
+  shown; launch-essential live-Maps gap named, no fake map.
+- Settings: GET/PUT /api/settings + /api/rate-card, plan from
+  GET /api/payments/plan (Levy & Loom £495 + £79/month).
+- live.html: register -> settings -> dispatch -> Pending Review ->
+  approve reviewed version -> outbox check, in browser (?autorun=1).
+- No browser-storage fixture state remains in any app page or asset
+  (static tests assert this); apex.js is website-logo only.
+- CI: repo-root /.github/workflows/apex-ci.yml on this PR3 branch
+  only (contents: read, no secrets/deploy, push trigger scoped to
+  this branch, PR trigger scoped to the PR3 base branch), running
+  core + backend + preview tests and the browser workflow under
+  matrix-review/apex-build-2026-12-31/. Not on main; no merge.
+- Handover: HANDOVER-MANIFEST-ROUND10.md carries SHA256 hashes of the
+  canonical source at the committed head named in the PR comment.
+  Handover v3 (branch codex-handover-20270101 @53b50505, Drive zip in
+  folder 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO) predates this slice and
+  needs a v4; Codex consumption is not claimed, PR4 untouched.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+- Core 87/87. Backend 182/182 (+1 register/listOutbox client test).
+- Preview page checks 149/149; preview node tests 16/16 (fixture
+  workflow 5: pages, register->approve->one pending send, cookie+CSRF,
+  incomplete-price block then fix+approve, holds alternative/cancel;
+  page/API binding 11).
+- Browser workflow 10/10 in real headless Chromium
+  (preview/test/browser-workflow.mjs, CDP): fixture register + settings
+  save, dispatch Pending Review with fixture ETA, quotes approve
+  blocked then priced + approved with exactly one pending outbox send,
+  no web-storage state, outside-area provisional hold, alternative,
+  cancel, route from backend, live autorun WORKFLOW OK.
+
+Honest gaps: CI run evidence is whatever GitHub reports for the new
+head (see PR comment; a SKIP line in the browser step would mean
+browser unverified in CI). Real-device/accessibility parity, native
+(Codex PR4), real Maps provider, Make/ServiceM8/Xero activation,
+production/publish/spend remain gated. Launch NOT READY.
+
+Requested Matrix action: round-10 retest of page-by-page API binding,
+browser workflow + outbox checks, CI evidence and handover manifest
+against the exact new head in the PR comment. No merge, production
+write, deployment or spend.

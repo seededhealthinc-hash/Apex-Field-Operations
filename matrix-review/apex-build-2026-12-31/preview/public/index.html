@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
 <title>Apex Field Operations — say the job, check the quote, then it goes out</title>
 <meta name="description" content="Apex turns a spoken job into a quote that waits for your say-so. Nothing goes to the customer until you approve it.">
-<link rel="stylesheet" href="assets/style.css"></head><body>
+<link rel="stylesheet" href="assets/style.css"></head><body><a class="skip-link" href="#main">Skip to content</a>
 <div class="preview-bar">PRIVATE PREVIEW — <b>fixture data only</b>. Nothing here is live, sent, or charged.</div>
 <header class="site"><div class="wrap nav"><span id="logo"></span>
 <nav class="main" aria-label="Website">
@@ -10,7 +10,7 @@
 <a href="who.html">Who it's for</a><a href="get-started.html">Get started</a>
 <a class="btn small" href="app/dispatch.html">Open the app preview</a></nav></div></header>
 
-<main>
+<main id="main">
 <section class="band"><div class="wrap grid2">
 <div>
 <p class="eyebrow">For tradespeople who quote from the van</p>
@@ -37,7 +37,7 @@
 <div class="total-row"><span>Total</span><span id="demoTotal" class="no-price">No price yet</span></div>
 <p class="hint" id="demoHint">The rate box starts blank on purpose. Blank means no price — Apex will not make one up. Type a rate and watch the total.</p>
 <div class="decisions">
-<button class="btn approve" id="demoApprove" disabled>✈ Approve &amp; send</button>
+<button type="button" class="btn approve" id="demoApprove" disabled>✈ Approve &amp; send</button>
 <button class="btn change" id="demoChange" type="button">✎ Needs a change</button>
 </div>
 <p class="hint" id="demoResult" role="status" aria-live="polite"></p>
