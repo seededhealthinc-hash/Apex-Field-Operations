@@ -1,4 +1,4 @@
-// Actual browser workflow (round-10): drives the real app pages in
+// Actual browser workflow (round-10, guard regressions round-11): drives the real app pages in
 // headless Chromium (CDP, no extra dependencies) against the preview
 // server + real /api backend. Fixture account/data, fixture ETA,
 // nothing sent/charged/published.
@@ -183,11 +183,99 @@ try {
   })()`);
   await click('#saveLinesBtn');
   await waitFor('document.getElementById("approveBtn") && !document.getElementById("approveBtn").disabled', 'approve enabled after pricing');
-  await click('#approveBtn');
+
+  // Round-11 regression (Matrix round-10 FAIL): visible unsaved edits
+  // must block approval in the button AND the handler, with no queued
+  // send, until explicit save or discard.
+  const outboxCount = () => evaluate(`fetch('/api/outbox', { credentials: 'include' }).then(r => r.json())
+    .then(j => j.outbox.filter(e => e.kind === 'customer-quote-approved').length)`);
+  const setLastRate = (value) => evaluate(`(() => {
+    const rates = document.querySelectorAll('[data-rate]');
+    const el = rates[rates.length - 1];
+    el.focus(); el.value = ${JSON.stringify('__V__')};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return el.value;
+  })()`.replace('__V__', value));
+  const forceApproveClick = () => evaluate(`(() => {
+    const b = document.getElementById('approveBtn');
+    const wasDisabled = b.disabled;
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return wasDisabled;
+  })()`);
+  const savedVersion = async () => {
+    const tape = await evaluate(`document.querySelector('#detail .tape')?.textContent || ''`);
+    const m = tape.match(/v(\d+)/);
+    if (!m) throw new Error('saved version not found in tape: ' + JSON.stringify(tape));
+    return Number(m[1]);
+  };
+  const versionBeforeEdits = await savedVersion();
+
+  // (a) Clear a saved rate without saving -> blocked, no outbox entry.
+  await setLastRate('');
+  await waitFor('document.getElementById("approveBtn").disabled && !document.getElementById("unsavedNote").hidden', 'approve blocked + unsaved note after clearing saved rate');
+  if (!(await forceApproveClick())) throw new Error('approve button was enabled with cleared saved rate');
+  await sleep(400);
+  if ((await outboxCount()) !== 0) throw new Error('queued send while rate cleared/dirty');
+  pass('quotes guard: clearing a saved rate flags unsaved, disables approve, handler blocks forced click, no queued send');
+
+  // (b) Discard restores the saved inputs and re-enables approval.
+  await click('#discardLinesBtn');
+  await waitFor('!document.getElementById("approveBtn").disabled && document.getElementById("unsavedNote").hidden', 'discard restores saved lines');
+  const restoredRate = await evaluate(`(() => { const r = document.querySelectorAll('[data-rate]'); return r[r.length - 1].value; })()`);
+  if (restoredRate !== '14.00') throw new Error('discard did not restore saved rate: ' + restoredRate);
+  if ((await outboxCount()) !== 0) throw new Error('queued send after discard');
+  pass('quotes guard: discard restores saved rate £14.00, approval re-enabled, still no queued send');
+
+  // (c) Edit a quantity -> dirty blocks approve/change/reject.
+  await evaluate(`(() => {
+    const el = document.querySelector('[data-qty="0"]');
+    el.focus(); el.value = String(Number(el.value) + 1);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor('document.getElementById("approveBtn").disabled && document.getElementById("changeBtn").disabled && document.getElementById("rejectBtn").disabled', 'all decisions blocked while qty dirty');
+  await forceApproveClick();
+  await sleep(300);
+  if ((await outboxCount()) !== 0) throw new Error('queued send while qty dirty');
+  await click('#discardLinesBtn');
+  await waitFor('!document.getElementById("approveBtn").disabled', 'approve re-enabled after qty discard');
+  pass('quotes guard: editing qty blocks approve/change/reject, no queued send, discard recovers');
+
+  // (d) Edit rate, save, and try to approve while the save is in
+  // flight (same tick) -> blocked; after save, the freshly returned
+  // version/total are displayed before approval is possible.
+  await setLastRate('20');
+  await waitFor('document.getElementById("approveBtn").disabled && !document.getElementById("saveLinesBtn").disabled', 'dirty rate blocks approve, save available');
+  const inFlight = await evaluate(`(() => {
+    document.getElementById('saveLinesBtn').click();
+    const approve = document.getElementById('approveBtn');
+    const disabledDuringSave = approve.disabled;
+    approve.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return disabledDuringSave;
+  })()`);
+  if (!inFlight) throw new Error('approve was enabled while save in flight');
+  await waitFor('document.getElementById("approveBtn") && !document.getElementById("approveBtn").disabled && document.getElementById("unsavedNote").hidden', 'approve enabled after save completes');
+  await sleep(300);
+  if ((await outboxCount()) !== 0) throw new Error('queued send during/after save before approval');
+  const versionAfterSave = await savedVersion();
+  if (!(versionAfterSave > versionBeforeEdits)) throw new Error(`saved version did not advance: ${versionBeforeEdits} -> ${versionAfterSave}`);
+  const noteAfterSave = await evaluate('document.getElementById("decisionNote").textContent');
+  if (!noteAfterSave.includes('v' + versionAfterSave) || !/total £/.test(noteAfterSave)) {
+    throw new Error('fresh version/total not displayed after save: ' + noteAfterSave);
+  }
+  pass(`quotes guard: concurrent approve during save blocked, no queued send; fresh v${versionAfterSave} + total displayed after save (${noteAfterSave.trim()})`);
+
+  // (e) Edit/save/approve succeeds exactly once, even on double tap.
+  await evaluate(`(() => {
+    const b = document.getElementById('approveBtn');
+    b.click(); b.click();
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  })()`);
   await waitFor(`fetch('/api/outbox', { credentials: 'include' }).then(r => r.json())
     .then(j => j.outbox.filter(e => e.kind === 'customer-quote-approved' && e.status === 'pending').length === 1)`,
     'exactly one pending outbox send');
-  pass('quotes: lines revised on backend, approve reviewedVersion, exactly one pending outbox send, nothing sent');
+  await sleep(400);
+  if ((await outboxCount()) !== 1) throw new Error('duplicate queued send after double-tap approve');
+  pass('quotes: lines revised on backend, approve reviewedVersion once (double-tap safe), exactly one pending outbox send, nothing sent');
   const storageKeys = await evaluate('Object.keys(localStorage).length + Object.keys(sessionStorage).length');
   if (storageKeys !== 0) throw new Error('web storage not empty: ' + storageKeys);
   pass('no browser-storage state used by app pages');

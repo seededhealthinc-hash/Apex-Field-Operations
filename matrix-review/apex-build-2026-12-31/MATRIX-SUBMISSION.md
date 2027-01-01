@@ -915,3 +915,69 @@ Requested Matrix action: round-10 retest of page-by-page API binding,
 browser workflow + outbox checks, CI evidence and handover manifest
 against the exact new head in the PR comment. No merge, production
 write, deployment or spend.
+
+## Round 11 — quotes approval guard for unsaved edits (1 Jan 2027)
+
+Matrix round-10 verdict: FAILED (high), comment 8291240553 at head
+3a9942e4c6fd0d222a7da8a8ed8e5b0f44fb7861. Defect: in
+`preview/public/app/quotes.html`, clearing/editing a saved qty/rate
+input without saving left Approve enabled, and `decide('approve')`
+approved the previously saved version (one pending outbox send),
+ignoring the visible edits. Builder remediation only; no clearance
+claimed. Launch NOT READY.
+
+Fix (quotes.html):
+- `readLineEdits()` compares every visible qty/rate input with the
+  saved lines on screen on each `input`/`change` event; any difference
+  (including clearing a saved rate) flags the input (`data-unsaved`,
+  red outline, `aria-invalid` where invalid) and shows an explicit
+  unsaved-changes notice naming the saved version/total that does NOT
+  include the edits.
+- One guard (`updateEditGuard()`) blocks Approve, Needs-a-change and
+  Reject while edits are dirty or invalid, while a save is in flight,
+  or while a decision is in flight/already submitted for that rendered
+  version. The guard is enforced in the decision handler itself
+  (re-reads visible inputs at tap time), not only via disabled
+  buttons, so a forced/stale click queues no send and consumes no
+  decisionId.
+- Explicit choices only: "Save line changes to backend" (disabled
+  unless dirty and valid) or "Discard edits" (restores the saved
+  qty/rate inputs). Opening another quote is also blocked while edits
+  are unsaved. After a save, the freshly returned quote is rendered
+  and the decision note/toast show the new version and total before
+  approval is re-enabled; approval still carries
+  `reviewedVersion` = that displayed saved version.
+- Incomplete-price approval remains blocked in page and backend;
+  £0 only when typed; no price invented.
+
+UI regressions (actual page JS/DOM in headless Chromium,
+`preview/test/browser-workflow.mjs`, asserting outbox counts via the
+real /api): clear a saved rate -> approve disabled + unsaved note +
+forced handler click blocked + zero queued sends; discard restores
+saved £14.00 rate; edit qty -> approve/change/reject all blocked,
+zero sends; edit rate -> save with a concurrent approve attempt in
+the same tick blocked while save in flight, zero sends, fresh
+version/total displayed after save; edit/save/approve with double-tap
+-> exactly one pending customer-quote-approved outbox entry, nothing
+sent. Page-binding node test also pins the guard wiring.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+core 87/87, backend 182/182, preview page checks 149/149, preview
+node tests 17/17 (+1 guard wiring), browser workflow 14/14 in real
+headless Chromium (was 10/10; +4 guard passes).
+
+Honest gaps / unverified: route page is a labelled schematic, not
+live routing or a verified selected-day operational route; CI
+unverified (nested workflow only; root workflow push previously 403
+workflows permission, not retried, no Actions run claimed);
+real-device/responsive/accessibility parity, native packaging of
+this bundle (Codex PR4 untouched), live Maps/voice, Make/ServiceM8/
+Xero activation (9046239 OFF), durable production auth/state,
+authoritative deployment wiring, real integration delivery.
+Handover manifest regenerated as HANDOVER-MANIFEST-ROUND11.md;
+handover v4 package still to be delivered to Codex (Drive + branch)
+and consumption not claimed. Launch NOT READY, no release clearance.
+
+Requested Matrix action: retest round-11 approval guard at the exact
+new PR3 head in the PR comment, including replaying the round-10
+clear-rate probe. No merge, deployment, publishing or spend.

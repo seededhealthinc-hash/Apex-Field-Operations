@@ -40,6 +40,12 @@ let filter = 'Pending Review';
 let quotes = [];
 let selectedId = new URLSearchParams(location.search).get('quote') || null;
 let detail = null;
+let saveInFlight = false;
+let decisionInFlight = false;
+// Live edit state for the rendered detail, recomputed on every input
+// event and re-read inside the handlers (Matrix round-10: approval must
+// never bind to a saved version that differs from visible edits).
+let editState = { dirty: false, invalid: false };
 // One decisionId per tap; reused only if that tap's outcome is unknown.
 const pendingDecisionIds = {};
 
@@ -82,6 +88,10 @@ function renderQueue() {
     ' <span class="tape" style="margin-left:8px">BACKEND</span></span></button>').join('');
   document.querySelectorAll('[data-open]').forEach(b =>
     b.addEventListener('click', async () => {
+      if (b.dataset.open !== selectedId && (editState.dirty || editState.invalid || saveInFlight)) {
+        showError(new Error('Unsaved line changes on the quote you are reviewing. Save line changes or Discard edits before opening another quote — nothing was changed.'));
+        return;
+      }
       selectedId = b.dataset.open; renderQueue();
       try { await loadDetail(selectedId); } catch (e) { showError(e); }
     }));
@@ -93,9 +103,40 @@ async function loadDetail(id) {
   renderDetail();
 }
 
+// Read the visible qty/rate inputs and compare them with the saved
+// lines on screen. Dirty = any visible value differs from the saved
+// version (including clearing a saved rate). Invalid = a value that
+// cannot be saved as shown (blank/non-positive qty, malformed rate).
+function readLineEdits(box, q) {
+  let dirty = false;
+  let invalid = false;
+  const lines = q.lines.map((line, i) => {
+    const qtyEl = box.querySelector('[data-qty="' + i + '"]');
+    const rateEl = box.querySelector('[data-rate="' + i + '"]');
+    const qtyText = qtyEl ? String(qtyEl.value).trim() : '';
+    const quantity = qtyText === '' ? NaN : Number(qtyText);
+    const ratePence = poundsToPence(rateEl ? rateEl.value : '');
+    const qtyDirty = !Number.isFinite(quantity) || quantity !== line.quantity;
+    const rateDirty = ratePence === undefined || ratePence !== (line.ratePence ?? null);
+    if (qtyDirty || rateDirty) dirty = true;
+    if (!Number.isFinite(quantity) || quantity <= 0 || ratePence === undefined) invalid = true;
+    if (qtyEl) {
+      qtyEl.dataset.unsaved = qtyDirty ? 'true' : 'false';
+      qtyEl.setAttribute('aria-invalid', String(!Number.isFinite(quantity) || quantity <= 0));
+    }
+    if (rateEl) {
+      rateEl.dataset.unsaved = rateDirty ? 'true' : 'false';
+      rateEl.setAttribute('aria-invalid', String(ratePence === undefined));
+    }
+    return { description: line.description, quantity, ratePence };
+  });
+  return { lines, dirty, invalid };
+}
+
 function renderDetail() {
   const box = document.getElementById('detail');
   const q = detail;
+  editState = { dirty: false, invalid: false };
   if (!q) {
     box.innerHTML = '<div class="card"><h3>Pick a quote</h3><p>Choose one from the queue to read it on the clipboard. Quotes load from the backend after sign-in.</p></div>';
     return;
@@ -129,36 +170,120 @@ function renderDetail() {
       (complete ? '<span class="mono">' + esc(moneyPence(q.totalPence)) + '</span>'
                 : '<span class="no-price">Not yet calculated</span>') + '</div>' +
     (complete ? '' : '<p class="hint">ⓘ Complete the quote before approval. A blank rate means no price — Apex will not invent one, and £0 is only used when you type 0 yourself. The backend blocks approval while any price is incomplete.</p>') +
-    (decided ? '' : '<button type="button" class="btn ghost small" id="saveLinesBtn">Save line changes to backend</button>') +
+    (decided ? '' : '<p class="notice err" id="unsavedNote" hidden role="alert"></p>' +
+      '<button type="button" class="btn ghost small" id="saveLinesBtn" disabled>Save line changes to backend</button> ' +
+      '<button type="button" class="btn ghost small" id="discardLinesBtn" disabled>Discard edits</button>') +
     '<div class="decisions">' +
       '<button type="button" class="btn approve" id="approveBtn" ' + (!complete || decided ? 'disabled' : '') + '>✈ Approve &amp; send</button>' +
       '<button type="button" class="btn change" id="changeBtn" ' + (decided ? 'disabled' : '') + '>✎ Needs a change</button>' +
       '<button type="button" class="btn reject" id="rejectBtn" ' + (decided ? 'disabled' : '') + '>✕ Reject</button>' +
     '</div>' +
     '<p class="hint" id="decisionNote" role="status" aria-live="polite">' +
-      (decided ? 'This quote is decided on the backend.' : 'Approving sends the exact version you are reviewing (v' + esc(q.quoteVersion) + '), once.') + '</p>' +
+      (decided ? 'This quote is decided on the backend.' : 'Approving sends the exact saved version you are reviewing (v' + esc(q.quoteVersion) + (complete ? ', total ' + esc(moneyPence(q.totalPence)) : '') + '), once.') + '</p>' +
   '</div></div>';
 
   const saveBtn = document.getElementById('saveLinesBtn');
+  const discardBtn = document.getElementById('discardLinesBtn');
+  const approveBtn = document.getElementById('approveBtn');
+  const changeBtn = document.getElementById('changeBtn');
+  const rejectBtn = document.getElementById('rejectBtn');
+  const unsavedNote = document.getElementById('unsavedNote');
+  const decisionNote = document.getElementById('decisionNote');
+  let decisionSubmitted = false; // this rendered version can be decided once
+
+  // Single guard for button state AND handler entry: approval (and
+  // change/reject) is blocked while visible edits are unsaved or
+  // invalid, or while a save/decision is in flight.
+  function updateEditGuard() {
+    editState = readLineEdits(box, q);
+    const blocked = editState.dirty || editState.invalid || saveInFlight || decisionInFlight || decisionSubmitted;
+    if (approveBtn) approveBtn.disabled = !complete || decided || blocked;
+    if (changeBtn) changeBtn.disabled = decided || blocked;
+    if (rejectBtn) rejectBtn.disabled = decided || blocked;
+    if (saveBtn) saveBtn.disabled = decided || !editState.dirty || editState.invalid || saveInFlight || decisionInFlight;
+    if (discardBtn) discardBtn.disabled = decided || (!editState.dirty && !editState.invalid) || saveInFlight || decisionInFlight;
+    box.querySelectorAll('[data-qty], [data-rate]').forEach(el => {
+      el.disabled = decided || saveInFlight || decisionInFlight;
+      el.style.outline = el.dataset.unsaved === 'true' ? '2px solid #b91c1c' : '';
+    });
+    if (unsavedNote) {
+      if (saveInFlight) {
+        unsavedNote.hidden = false;
+        unsavedNote.textContent = 'Saving line changes to the backend… approval is blocked until the freshly saved version and total are shown.';
+      } else if (editState.invalid) {
+        unsavedNote.hidden = false;
+        unsavedNote.textContent = 'Unsaved line edits are incomplete or invalid — approval is blocked and nothing will be sent. Fix the highlighted lines, then Save line changes, or Discard edits to restore saved v' + q.quoteVersion + '.';
+      } else if (editState.dirty) {
+        unsavedNote.hidden = false;
+        unsavedNote.textContent = 'Unsaved line changes — approval is blocked. The saved version on screen is v' + q.quoteVersion + (complete ? ' (' + moneyPence(q.totalPence) + ')' : '') + ' and does not include your edits. Save line changes to review the new version/total, or Discard edits.';
+      } else {
+        unsavedNote.hidden = true;
+        unsavedNote.textContent = '';
+      }
+    }
+    return editState;
+  }
+  box.querySelectorAll('[data-qty], [data-rate]').forEach(el => {
+    el.addEventListener('input', updateEditGuard);
+    el.addEventListener('change', updateEditGuard);
+  });
+  updateEditGuard();
+
+  if (discardBtn) discardBtn.addEventListener('click', () => {
+    if (saveInFlight || decisionInFlight) return;
+    q.lines.forEach((line, i) => {
+      box.querySelector('[data-qty="' + i + '"]').value = String(line.quantity);
+      box.querySelector('[data-rate="' + i + '"]').value = penceToPoundsInput(line.ratePence);
+    });
+    updateEditGuard();
+    if (decisionNote) decisionNote.textContent = 'Edits discarded. Showing saved v' + q.quoteVersion + (complete ? ', total ' + moneyPence(q.totalPence) : '') + ' — review it before approving.';
+    toast('Edits discarded — saved version restored.');
+  });
+
   if (saveBtn) saveBtn.addEventListener('click', async () => {
-    const lines = q.lines.map((line, i) => ({
-      description: line.description,
-      quantity: Number(box.querySelector('[data-qty="' + i + '"]').value),
-      ratePence: poundsToPence(box.querySelector('[data-rate="' + i + '"]').value),
-    }));
-    if (lines.some(l => l.ratePence === undefined || !Number.isFinite(l.quantity) || l.quantity <= 0)) {
-      showError(new Error('Check the lines: quantities must be more than 0 and rates £0 or more, or blank for no price. Nothing was saved.'));
+    const state = updateEditGuard();
+    if (saveInFlight || decisionInFlight || !state.dirty) return;
+    if (state.invalid) {
+      showError(new Error('Check the lines: quantities must be more than 0 and rates £0 or more, or blank for no price. Nothing was saved and approval stays blocked.'));
       return;
     }
+    saveInFlight = true;
+    updateEditGuard();
     try {
-      const res = await api.reviseQuoteLines(q.id, lines);
+      const res = await api.reviseQuoteLines(q.id, state.lines);
       detail = res.quote;
-      toast('Lines saved on the backend. Review version v' + detail.quoteVersion + ' before approving.');
+      saveInFlight = false;
+      // Show the freshly returned version/total before any approval.
+      renderDetail();
+      const freshNote = document.getElementById('decisionNote');
+      if (freshNote) freshNote.textContent = 'Saved. Review freshly saved v' + detail.quoteVersion + (detail.isPriceComplete ? ', total ' + moneyPence(detail.totalPence) : ', price incomplete') + ' before approving.';
+      toast('Lines saved on the backend. Review version v' + detail.quoteVersion + (detail.isPriceComplete ? ' (' + moneyPence(detail.totalPence) + ')' : '') + ' before approving.');
       await loadQueue();
-    } catch (e) { showError(e); }
+    } catch (e) {
+      saveInFlight = false;
+      updateEditGuard();
+      showError(e);
+    }
   });
 
   const decide = type => async () => {
+    // Handler-level guard (not just disabled buttons): re-read the
+    // visible inputs at tap time so a stale/enabled button can never
+    // approve a version that differs from what is on screen.
+    const state = updateEditGuard();
+    if (saveInFlight || decisionInFlight || decisionSubmitted || state.dirty || state.invalid) {
+      showError(new Error(saveInFlight
+        ? 'A save is still in flight — approval is blocked until the freshly saved version and total are shown. Nothing was sent.'
+        : 'Unsaved line changes — approval is blocked and nothing was sent. Save line changes to review the new version/total, or Discard edits first.'));
+      return;
+    }
+    if (type === 'approve' && !complete) {
+      showError(new Error('Price incomplete — approval is blocked and nothing was sent.'));
+      return;
+    }
+    decisionInFlight = true;
+    decisionSubmitted = true;
+    updateEditGuard();
     const key = q.id + ':' + type;
     if (!pendingDecisionIds[key]) {
       pendingDecisionIds[key] = 'dec-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
@@ -167,10 +292,12 @@ function renderDetail() {
       const res = await api.decideQuote(q.id, {
         type,
         decisionId: pendingDecisionIds[key],
-        // Approval binds to the exact version on screen.
+        // Approval binds to the exact saved version on screen, which
+        // the guard above has just verified matches the visible lines.
         reviewedVersion: q.quoteVersion,
       });
       delete pendingDecisionIds[key];
+      decisionInFlight = false;
       const note = document.getElementById('decisionNote');
       if (type === 'approve') {
         toast('Approved on the backend. One send queued in the outbox (pending) — nothing actually sent in this preview.');
@@ -183,15 +310,16 @@ function renderDetail() {
       await loadQueue();
     } catch (e) {
       // Unknown outcome keeps the same decisionId for a safe retry;
-      // a definite block (e.g. incomplete price) also keeps it, so
-      // fixing the price and tapping again reconciles cleanly.
+      // a definite block also keeps it, so fixing the price and tapping again reconciles cleanly.
+      decisionInFlight = false;
+      decisionSubmitted = false;
+      updateEditGuard();
       showError(e);
     }
   };
-  const a = document.getElementById('approveBtn'), c = document.getElementById('changeBtn'), r = document.getElementById('rejectBtn');
-  if (a) a.addEventListener('click', decide('approve'));
-  if (c) c.addEventListener('click', decide('change'));
-  if (r) r.addEventListener('click', decide('reject'));
+  if (approveBtn) approveBtn.addEventListener('click', decide('approve'));
+  if (changeBtn) changeBtn.addEventListener('click', decide('change'));
+  if (rejectBtn) rejectBtn.addEventListener('click', decide('reject'));
 }
 
 document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', async () => {

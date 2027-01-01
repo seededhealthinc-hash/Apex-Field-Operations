@@ -163,3 +163,45 @@ Launch NOT READY, Matrix retest of changed head still required.
 - Still gated/unverified: real Maps provider test, production
   integrations (Make/ServiceM8/Xero OFF), native/device, publish/
   spend/live founder decisions. No merge/deploy/publish/store.
+
+## Watcher check — 1 Jan 2027 19:01 UTC
+- PR3 head still 179c0fa3f61d12727d73157d4a2354d752148a0a (round-9 VERIFIED local, PARTIAL, comment 8285634946); round-10 local slice above not yet on PR3, no round-10 Matrix verdict.
+- PR4 (Codex native, untouched) head 79c32bf516935a07bac1f2624903d43f328d1c1c: Matrix PARTIAL, unsigned native + offline redesign preview VERIFIED, not release clearance (comment 8286015621, Actions 53168476729).
+- Active main-chat builder already resuming round-10 push/retest/handover (last activity minutes before this check); watcher did not duplicate. Launch NOT READY; no merge/deploy/publish/spend/live.
+
+## Watcher check — 1 Jan 2027 19:16 UTC
+- PR3 head unchanged 179c0fa3f61d12727d73157d4a2354d752148a0a; latest Matrix verdict round-9 VERIFIED local preview/API, PARTIAL, NOT release clearance (comment 8285634946, 16:31 UTC). No round-10 verdict — round-10 slice not yet on PR3.
+- PR4 head unchanged 79c32bf516935a07bac1f2624903d43f328d1c1c; Matrix PARTIAL, unsigned native + offline preview VERIFIED, NOT release clearance (comment 8286015621, Actions 53168476729). Codex native untouched.
+- BLOCKER: round-10 push to matrix-review-head-20261231 waiting on pending GitHub push_files approval since 16:41 UTC (approval connector-attempt-264169b30e3e0db724bf3565cbf1741186cf069c0ac28ee44d5fa7b9104e567e, background/schedule scope). Main-chat builder agent still running but last activity ~22 min before this check, consistent with waiting on that card. Watcher did not duplicate the push or bypass the card.
+- Next on approval: push round-10, verify new head/CI, post Matrix retest comment with exact SHA, then handover v4 to Drive 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO + non-production branch, notify Codex via PR comment. Launch NOT READY; no merge/deploy/publish/spend/live.
+
+## Watcher check — 1 Jan 2027 19:32 UTC
+- PR3 head unchanged 179c0fa3f61d12727d73157d4a2354d752148a0a, 21 comments, latest Matrix round-9 VERIFIED local preview/API, PARTIAL, NOT release clearance (comment 8285634946, 16:31 UTC). No round-10 verdict; round-10 slice still not on PR3.
+- PR4 head unchanged 79c32bf516935a07bac1f2624903d43f328d1c1c, 27 comments, latest Matrix PARTIAL, unsigned native + offline preview VERIFIED, NOT release clearance (comment 8286015621, 16:51 UTC). Codex native untouched.
+- BLOCKER unchanged: round-10 push_files approval connector-attempt-264169b30e3e0db724bf3565cbf1741186cf069c0ac28ee44d5fa7b9104e567e pending since 16:41 UTC (background/schedule scope, only pending approval). Main-chat builder agent 72450556-609f-4af1-930e-08ccf40d115a still running, last activity ~37 min before check, consistent with waiting on that card. Watcher did not duplicate push/handover or bypass card; no unaffected non-duplicative work identified (handover v4 depends on new PR3 head SHA).
+- Next on approval: push round-10, verify new head/CI, Matrix retest comment exact SHA, handover v4 to Drive 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO + non-production branch, notify Codex via PR comment. Launch NOT READY; no merge/deploy/publish/spend/live.
+
+## Watcher check — 1 Jan 2027 19:49 UTC
+- PR3 head unchanged 179c0fa3f61d12727d73157d4a2354d752148a0a, 21 comments, latest Matrix round-9 VERIFIED local preview/API, PARTIAL, NOT release clearance (comment 8285634946, 16:31 UTC). No round-10 verdict; round-10 slice still not on PR3.
+- PR4 head unchanged 79c32bf516935a07bac1f2624903d43f328d1c1c, 27 comments, latest Matrix PARTIAL (comment 8286015621, 16:51 UTC). Codex native untouched.
+- BLOCKER unchanged: round-10 push_files approval connector-attempt-264169b30e3e0db724bf3565cbf1741186cf069c0ac28ee44d5fa7b9104e567e pending since 16:41 UTC, only pending approval. Main-chat builder agent 72450556-609f-4af1-930e-08ccf40d115a still running, last activity ~54 min before check, consistent with waiting on that card. Watcher did not duplicate push/handover or bypass card.
+- Next on approval: push round-10, verify new head/CI, Matrix retest comment exact SHA, handover v4 to Drive 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO + non-production branch, notify Codex via PR comment. Launch NOT READY; no merge/deploy/publish/spend/live.
+
+## Watcher check — 1 Jan 2027 20:07 UTC
+- PR3 head unchanged 179c0fa3f61d12727d73157d4a2354d752148a0a, 21 comments, updated 16:31 UTC; latest Matrix round-9 VERIFIED local preview/API, PARTIAL, NOT release clearance (comment 8285634946). No round-10 verdict; round-10 slice still not on PR3.
+- PR4 head unchanged 79c32bf516935a07bac1f2624903d43f328d1c1c, 27 comments, updated 16:51 UTC; Matrix PARTIAL (comment 8286015621). Codex native untouched.
+- BLOCKER unchanged: round-10 push_files approval connector-attempt-264169b30e3e0db724bf3565cbf1741186cf069c0ac28ee44d5fa7b9104e567e pending since 16:41 UTC, only pending approval. Main-chat builder agent 72450556-609f-4af1-930e-08ccf40d115a still running, last activity ~72 min before check, consistent with waiting on that card. Watcher did not duplicate push/handover or bypass card; no unaffected non-duplicative work (handover v4 depends on new PR3 head SHA).
+- Next on approval: push round-10, verify new head/CI, Matrix retest comment exact SHA, handover v4 to Drive 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO + non-production branch, notify Codex via PR comment. Launch NOT READY; no merge/deploy/publish/spend/live.
+
+## Watcher check — 1 Jan 2027 20:42 UTC
+- PR3 head unchanged 179c0fa3f61d12727d73157d4a2354d752148a0a, 21 comments, updated 16:31 UTC; latest Matrix round-9 VERIFIED local preview/API, PARTIAL, NOT release clearance (comment 8285634946). No round-10 verdict; round-10 slice still not on PR3.
+- PR4 head unchanged 79c32bf516935a07bac1f2624903d43f328d1c1c, 27 comments, updated 16:51 UTC; Matrix PARTIAL (comment 8286015621). Codex native untouched.
+- BLOCKER unchanged: round-10 push_files approval connector-attempt-264169b30e3e0db724bf3565cbf1741186cf069c0ac28ee44d5fa7b9104e567e pending since 16:41 UTC, only pending approval. Main-chat builder agent 72450556-609f-4af1-930e-08ccf40d115a still running, last activity ~31 min before check. Watcher did not duplicate push/handover or bypass card; handover v4 depends on new PR3 head SHA, no unaffected non-duplicative work identified.
+- Next on approval: push round-10, verify new head/CI, Matrix retest comment exact SHA, handover v4 to Drive 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO + non-production branch, notify Codex via PR comment. Launch NOT READY; no merge/deploy/publish/spend/live.
+
+## Update — GPT Matrix PR3 round-10 FAILED remediated locally (Builder), round-11 retest pending
+- Verdict: comment 8291240553 (1 Jan 2027 21:22 UTC) at head 3a9942e4c6fd0d222a7da8a8ed8e5b0f44fb7861, FAILED high: quotes.html could approve the saved version while visible qty/rate edits were unsaved (clear-rate probe queued one pending send). Retest-request comment 8291316316 at same head predates the verdict response. Builder does not claim clearance; launch NOT READY.
+- Fix in `preview/public/app/quotes.html`: visible inputs compared with saved lines on every input/change; dirty (incl. cleared saved rate) or invalid edits flag inputs + unsaved notice, disable approve/change/reject and block them in the handler itself (re-read at tap, no send, no decisionId consumed); save-in-flight and decision-in-flight/submitted also block; explicit Save (dirty+valid only) or Discard (restores saved inputs); opening another quote blocked while dirty; after save the freshly returned version/total are rendered/shown before approval re-enables; approval carries reviewedVersion of the displayed saved version.
+- Tests (Builder run, fixture/mocked): core 87/87, backend 182/182, preview page checks 149/149, preview node 17/17 (+1 guard wiring), browser workflow 14/14 real headless Chromium (+4: clear-rate blocked/no send, discard restores, qty-edit blocks all decisions, concurrent approve during save blocked + fresh version/total, edit/save/approve double-tap exactly one pending send).
+- Docs: MATRIX-SUBMISSION.md round 11; REQUIREMENTS-MATRIX APEX-016 evidence appended, status stays partial; HANDOVER-MANIFEST-ROUND11.md regenerated. CI unverified (nested only, root push 403 previously, not retried). Route schematic, live Maps/integrations/native/device/production remain unverified/gated. No merge/deploy/publish/spend/live.
+- Next: push changed files only to PR3 branch matrix-review-head-20261231, verify new head, post Matrix retest comment with exact SHA, then Codex handover v4 (Drive 1KJDb2Iim_HwLCI6Qk0nPjTjPTUPyLxmO + non-production branch, PR4 comment only, native untouched).

@@ -73,6 +73,27 @@ test('quotes approval is blocked on incomplete price in the page', () => {
   assert.match(html, /reviewedVersion: q\.quoteVersion/, 'approve carries the reviewed version');
 });
 
+test('quotes approval guard covers dirty/invalid/save-in-flight edits (round-11)', () => {
+  // Behavioural proof is the real-DOM browser workflow; these checks pin
+  // the guard wiring so it cannot be silently dropped from the page.
+  const html = read('public/app/quotes.html');
+  assert.match(html, /function readLineEdits\(box, q\)/, 'visible inputs compared with saved lines');
+  assert.match(html, /function updateEditGuard\(\)/, 'single guard updates button state');
+  assert.match(html, /approveBtn\.disabled = !complete \|\| decided \|\| blocked/, 'approve disabled while blocked');
+  assert.match(html, /changeBtn\.disabled = decided \|\| blocked/, 'change blocked while dirty');
+  assert.match(html, /rejectBtn\.disabled = decided \|\| blocked/, 'reject blocked while dirty');
+  assert.match(html, /addEventListener\('input', updateEditGuard\)/, 'guard flags edits immediately on input');
+  assert.match(html, /id="unsavedNote"/, 'unsaved-changes notice present');
+  assert.match(html, /id="discardLinesBtn"/, 'explicit discard control present');
+  assert.match(html, /state\.dirty \|\| state\.invalid/, 'handler re-reads edits and blocks dirty/invalid');
+  assert.match(html, /saveInFlight/, 'save-in-flight blocks approval');
+  assert.match(html, /Review freshly saved v/, 'fresh version/total shown after save');
+  const browser = read('test/browser-workflow.mjs');
+  assert.match(browser, /clearing a saved rate/, 'browser regression: clear saved rate');
+  assert.match(browser, /concurrent approve during save blocked/, 'browser regression: save-in-flight');
+  assert.match(browser, /no queued send/, 'browser regressions assert no queued send while dirty');
+});
+
 test('route page keeps launch-essential Maps honesty, fixture ETA labelled', () => {
   const html = read('public/app/route.html');
   assert.match(html, /launch-essential/);
