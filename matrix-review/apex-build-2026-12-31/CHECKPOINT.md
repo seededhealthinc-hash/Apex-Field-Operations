@@ -106,3 +106,10 @@ Next autonomous: authoritative server/frontend wiring local, auth/persistence de
 - Reconciliation (APEX-018, internal-only, NOT release clearance): self-declared system actor + arbitrary proof refused. Signed single-use capability from server-side `ReconciliationAuthority` required; issuance only for authenticated/account-bound actor + entry-bound definite proof (fresh checkedAt after attempt; requeue needs provider-source `not-delivered`) confirmed by injected provider verifier. No authority/verifier = stays unconfirmed. Forged/stale/wrong-entry/weak proof and late-landing cases tested; no live delivery verified.
 - Test evidence (Builder run, mocked): core 87/87 (was 85, +2), backend 172/172 (was 161, +11 round-6 regressions). Existing round-4/5 reconcile tests updated to capability issuance (mocked verifier), none weakened/deleted.
 - Status: EXECUTED locally, awaiting independent GPT Matrix re-verification (Builder does not clear its own fixes). Launch still NOT READY: APEX-045 wiring, Maps billing/key + Groq founder taps, Make/ServiceM8/Xero activation, live reconciliation provider verifier + live delivery proof, native AAB/iOS + real-device, full cross-platform Matrix, founder publish/spend/live decisions outstanding.
+
+## Update — Integrated private preview bundle (1 Jan 2027)
+Round-8 VERIFIED partial. preview/ bundle: redesigned pages + real
+backend /api loopback, fixture ETA, full fixture workflow 2/2,
+page checks 138/138, core 87/87 backend 181/181. CI workflow local
+nested (will not run until repo-root move approved), CI unverified.
+Maps key/billing linked 31 Dec, not used in bundle. Launch NOT READY.

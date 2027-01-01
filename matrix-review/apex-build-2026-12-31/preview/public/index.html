@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex Field Operations — say the job, check the quote, then it goes out</title>
+<meta name="description" content="Apex turns a spoken job into a quote that waits for your say-so. Nothing goes to the customer until you approve it.">
+<link rel="stylesheet" href="assets/style.css"></head><body>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data only</b>. Nothing here is live, sent, or charged.</div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<nav class="main" aria-label="Website">
+<a href="index.html" aria-current="page">Home</a><a href="how.html">How it works</a>
+<a href="who.html">Who it's for</a><a href="get-started.html">Get started</a>
+<a class="btn small" href="app/dispatch.html">Open the app preview</a></nav></div></header>
+
+<main>
+<section class="band"><div class="wrap grid2">
+<div>
+<p class="eyebrow">For tradespeople who quote from the van</p>
+<h1>Say the job out loud. Check the quote. <span style="color:var(--orange-d)">Then</span> it goes out.</h1>
+<p class="lede">You finish a job, you speak the next one into Apex, and a quote gets drafted from your own rates. It sits at <strong>Pending Review</strong> until you read it and tap approve. No quote reaches a customer without your say-so.</p>
+<p style="display:flex;gap:12px;flex-wrap:wrap;margin:26px 0 14px">
+<a class="btn" href="get-started.html">Get started — £495 setup, then £79 a month</a>
+<a class="btn ghost" href="how.html">See how it works</a></p>
+<p class="hint">Payments go through Levy &amp; Loom. Apex never holds your customers' money.</p>
+</div>
+
+<div class="clipboard" aria-label="Try it: a fixture quote ticket">
+<div class="ticket">
+<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">
+<span class="tape">FIXTURE JOB — TRY IT</span><span class="pill pending">⛨ Pending Review</span></div>
+<div class="notice" style="margin:16px 0">✈ Nothing has been sent. This is waiting on you.</div>
+<h3 style="font-size:26px">Replace kitchen tap</h3>
+<p style="margin:0 0 6px"><strong>Scope.</strong> Remove the old tap, fit the replacement, check for leaks.</p>
+<div class="perf"></div>
+<div class="line-row"><span>Labour — 1.5 hrs</span>
+<span><label class="sr-only" for="demoRate">Your hourly rate in pounds, blank means no price</label>
+£<input class="rate-input mono" id="demoRate" type="number" min="0" step="0.01" placeholder="blank" inputmode="decimal"> /hr</span></div>
+<div class="line-row"><span>Parts — tap and fittings</span><span class="no-price">Awaiting your price</span></div>
+<div class="total-row"><span>Total</span><span id="demoTotal" class="no-price">No price yet</span></div>
+<p class="hint" id="demoHint">The rate box starts blank on purpose. Blank means no price — Apex will not make one up. Type a rate and watch the total.</p>
+<div class="decisions">
+<button class="btn approve" id="demoApprove" disabled>✈ Approve &amp; send</button>
+<button class="btn change" id="demoChange" type="button">✎ Needs a change</button>
+</div>
+<p class="hint" id="demoResult" role="status" aria-live="polite"></p>
+</div></div>
+</div></section>
+
+<section class="band dark"><div class="wrap">
+<p class="eyebrow" style="color:#fdba74">The rule that runs the whole thing</p>
+<h2>Your price, or no price. Never a made-up one.</h2>
+<div class="grid3" style="margin-top:30px">
+<div class="card dark"><h3>🛡 Pending Review first</h3><p>Every quote lands in your queue before it goes anywhere. You read it, you decide. Approve, ask for a change, or bin it.</p></div>
+<div class="card dark"><h3>🧾 Blank means blank</h3><p>If a rate is not on your rate card, that line has no price and the quote cannot be approved. It never quietly becomes £0, and it never guesses.</p></div>
+<div class="card dark"><h3>🎙 Speak it or type it</h3><p>Dictate the job from site, or type it at the kitchen table. Either way you see the words and can fix them before anything is drafted.</p></div>
+</div></div></section>
+
+<section class="band"><div class="wrap grid2">
+<div><p class="eyebrow">One to five operatives</p>
+<h2>Built for small firms, not call centres.</h2>
+<p class="lede">If you are a sole trader, or you run a small team and still do the quoting yourself at night, Apex is shaped around your day: job in, quote checked, customer answered, diary held.</p>
+<p><a class="btn dark" href="who.html">See who it fits</a></p></div>
+<div class="card">
+<h3>What you get</h3>
+<ul class="check">
+<li>Voice or typed job capture on Dispatch</li>
+<li>A quotes queue where Pending Review is impossible to miss</li>
+<li>Provisional holds you confirm, move, or cancel</li>
+<li>Your rate card, your area, your hours in Settings</li>
+<li>Route and travel time — launch-essential, being wired to live maps before launch, not dressed up as ready today</li>
+</ul>
+<p class="hint">That last one matters, so it is said plainly here rather than hidden behind a badge.</p>
+</div></div></section>
+</main>
+
+<footer class="site"><div class="wrap foot-grid">
+<div><strong style="color:#fff;font-size:20px">APEX</strong> <span>Field Operations</span>
+<p>£495 setup + £79/month, paid through Levy &amp; Loom.<br>Apex never holds customer money.</p></div>
+<nav aria-label="Footer" style="display:grid;gap:8px">
+<a href="how.html">How it works</a><a href="who.html">Who it's for</a>
+<a href="get-started.html">Get started</a><a href="app/dispatch.html">App preview (fixtures)</a></nav>
+<p style="max-width:34ch">Private preview built 31 Dec 2026. Every customer, job and price on these pages is a labelled fixture.</p>
+</div></footer>
+<script src="assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('index.html');
+const rate = document.getElementById('demoRate'), total = document.getElementById('demoTotal'),
+      approve = document.getElementById('demoApprove'), hint = document.getElementById('demoHint'),
+      result = document.getElementById('demoResult');
+rate.addEventListener('input', () => {
+  const v = rate.value.trim();
+  if (v === '' || !(Number(v) > 0)) {
+    total.textContent = 'No price yet'; total.className = 'no-price'; approve.disabled = true;
+    hint.textContent = 'Blank rate, so no labour price — and parts still need your price. Approve stays off.';
+  } else {
+    total.textContent = money(1.5 * Number(v)) + ' labour only'; total.className = 'mono';
+    approve.disabled = true;
+    hint.textContent = 'That is your rate doing the maths, nobody else\'s. Parts still need a price before this could be approved.';
+  }
+  result.textContent = '';
+});
+approve.addEventListener('click', () => { result.textContent = 'Preview only — nothing was sent.'; });
+document.getElementById('demoChange').addEventListener('click', () => {
+  result.textContent = 'Sent back for a change (fixture). The customer still has nothing.';
+});
+</script></body></html>

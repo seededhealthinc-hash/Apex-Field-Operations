@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex app preview — Dispatch</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app">
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data</b>. Nothing is sent to any customer. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main class="app-main">
+<div class="app-head"><div><p class="eyebrow">Dispatch</p><h1>New job</h1>
+<p class="lede" style="margin:6px 0 0">Capture the details. Speak or type the job scope.</p></div>
+<button class="btn ghost small" id="resetBtn" type="button">↺ Reset fixture data</button></div>
+
+<div class="app-cols"><div>
+<div class="mic-panel">
+<button class="mic-btn" id="micBtn" type="button" aria-label="Tap to dictate the job scope">
+<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" fill="#fff"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg></button>
+<div class="wave" id="wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+<p style="font-size:22px;font-weight:850;margin:4px 0" id="micLabel">Tap to dictate</p>
+<p style="margin:0"><button type="button" id="typeInstead" style="background:none;border:0;color:#fff;text-decoration:underline;font-weight:800;cursor:pointer;min-height:44px">Type instead</button></p>
+<p style="color:#d1d5db;font-size:13px;margin:4px 0 0" id="micNote">Voice may use your device's speech service. In this preview, if dictation is not available, a labelled fixture sentence is dropped in so you can see the flow.</p>
+</div>
+
+<form id="intakeForm" novalidate>
+<div class="field"><label class="lbl" for="tradeType">Trade category</label>
+<select id="tradeType"><option>Plumbing &amp; Heating</option><option>Electrical</option>
+<option>HVAC &amp; Climate</option><option>Carpentry &amp; Joinery</option>
+<option>General Maintenance / Handyman</option></select></div>
+<div class="form-grid">
+<div class="field"><label class="lbl" for="clientName">Client name</label>
+<input type="text" id="clientName" placeholder="e.g. Fixture customer F" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="clientPhone">Mobile</label>
+<input type="tel" id="clientPhone" placeholder="e.g. 07911 123456" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="siteAddress">Job location / postcode</label>
+<input type="text" id="siteAddress" placeholder="e.g. Hammersmith W6" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="jobTitle">Job in a few words</label>
+<input type="text" id="jobTitle" placeholder="e.g. Replace kitchen tap" autocomplete="off"></div>
+</div>
+<div class="field"><label class="lbl" for="jobNotes">Job scope &amp; parts — check the words before sending</label>
+<textarea id="jobNotes" rows="4" placeholder="Tap the mic and speak: scope, hours on the tools, materials needed… or just type it here."></textarea>
+<p class="hint">Whatever lands here is yours to edit. Nothing is drafted until you press the button below.</p></div>
+
+<details class="ledger"><summary>📅 Appointment &amp; optional details</summary>
+<div class="form-grid" style="padding-top:10px">
+<div class="field"><label class="lbl" for="appointmentTime">Appointment time</label>
+<input type="datetime-local" id="appointmentTime"></div>
+<div class="field"><label class="lbl" for="clientEmail">Customer email (optional)</label>
+<input type="email" id="clientEmail" placeholder="customer@example.com" autocomplete="off"></div>
+<div class="field"><label class="lbl" for="photoInput">Photo (optional, filename only)</label>
+<input type="file" id="photoInput" accept="image/*"></div>
+</div></details>
+
+<p class="notice err" id="formError" hidden role="alert"></p>
+<button class="btn" type="submit" style="width:100%;font-size:18px;padding:16px">→ Send to quote engine</button>
+<p style="text-align:center;font-weight:800;margin:14px 0 0">⛨ Pending Review — you approve first.</p>
+<p class="hint" style="text-align:center">The draft lands in Quotes at Pending Review. Nothing goes to the customer until you approve it there.</p>
+</form>
+</div>
+
+<aside class="card" aria-label="What happens next">
+<h3>What happens next</h3>
+<ol style="padding-left:20px;margin:10px 0">
+<li style="margin-bottom:10px">A draft quote is made from <strong>your rate card</strong> in Settings.</li>
+<li style="margin-bottom:10px">Blank rate? That line has <strong>no price</strong>. It is never guessed.</li>
+<li style="margin-bottom:10px">The quote waits at <span class="pill pending">⛨ Pending Review</span></li>
+<li>You approve, ask for a change, or reject it in Quotes.</li></ol>
+<div class="perf" style="border-top:3px dashed var(--line);margin:16px -22px"></div>
+<p class="hint">Stuck? In the live service, support is one email away and answers within one working day.</p>
+</aside></div>
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script src="../assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('../index.html');
+let state = load(); paintBadges(state);
+document.getElementById('resetBtn').addEventListener('click', () => {
+  state = resetFixtures(); paintBadges(state); toast('Fixture data reset. Nothing was sent anywhere.');
+});
+const notes = document.getElementById('jobNotes'), micBtn = document.getElementById('micBtn'),
+      micLabel = document.getElementById('micLabel'), wave = document.getElementById('wave');
+document.getElementById('typeInstead').addEventListener('click', () => notes.focus());
+const FIXTURE_DICTATION = 'Fixture dictation: replace the kitchen tap, about an hour and a half, customer is supplying the tap, check for leaks before leaving.';
+let recognition = null, listening = false;
+micBtn.addEventListener('click', () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (listening && recognition) { recognition.stop(); return; }
+  if (!SR) { // honest fallback, clearly labelled — never pretend to have heard
+    wave.classList.add('live'); micLabel.textContent = 'No dictation in this browser — fixture sentence:';
+    setTimeout(() => { notes.value = FIXTURE_DICTATION; wave.classList.remove('live');
+      micLabel.textContent = 'Tap to dictate'; notes.focus();
+      toast('Fixture sentence dropped in. Edit it, then send to the quote engine.'); }, 900);
+    return;
+  }
+  recognition = new SR(); recognition.lang = 'en-GB'; recognition.interimResults = true;
+  recognition.onstart = () => { listening = true; micBtn.classList.add('recording');
+    wave.classList.add('live'); micLabel.textContent = 'Listening — tap to stop'; };
+  recognition.onresult = e => {
+    let text = ''; for (const r of e.results) text += r[0].transcript;
+    notes.value = text;
+  };
+  recognition.onend = recognition.onerror = () => { listening = false;
+    micBtn.classList.remove('recording'); wave.classList.remove('live');
+    micLabel.textContent = 'Tap to dictate'; };
+  recognition.start();
+});
+document.getElementById('intakeForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = id => document.getElementById(id).value.trim();
+  const err = document.getElementById('formError');
+  const missing = [['clientName','client name'],['siteAddress','job location / postcode'],['jobNotes','job scope']]
+    .filter(([id]) => !v(id)).map(([, l]) => l);
+  if (missing.length) { err.hidden = false;
+    err.textContent = 'Still needed: ' + missing.join(', ') + '. Nothing was drafted.'; return; }
+  err.hidden = true;
+  const rate = state.settings.rate === '' ? null : Number(state.settings.rate);
+  const id = 'Q-' + (1043 + state.quotes.length);
+  state.quotes.unshift({ id, fixture:true, customer:v('clientName'), trade:v('tradeType'),
+    title:v('jobTitle') || 'New job (fixture)', scope:v('jobNotes'),
+    postcode:v('siteAddress'), when:v('appointmentTime') || 'No appointment set (fixture)',
+    status:'Pending Review', age:'Just now',
+    lines:[ {label:'Labour', qty:1, rate:rate, unit:'hr'},
+            {label:'Parts', qty:1, rate:null, unit:'item'} ] });
+  state.route.unshift(id); save(state);
+  toast('Draft ' + id + ' is at Pending Review in Quotes. Nothing sent to the customer.');
+  setTimeout(() => { location.href = 'quotes.html?quote=' + id; }, 1100);
+});
+</script></body></html>

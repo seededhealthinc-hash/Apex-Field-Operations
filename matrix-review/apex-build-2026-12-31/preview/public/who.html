@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Who Apex is for — sole traders and small teams, 1 to 5 operatives</title>
+<link rel="stylesheet" href="assets/style.css"></head><body>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data only</b>. Nothing here is live, sent, or charged.</div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<nav class="main" aria-label="Website">
+<a href="index.html">Home</a><a href="how.html">How it works</a>
+<a href="who.html" aria-current="page">Who it's for</a><a href="get-started.html">Get started</a>
+<a class="btn small" href="app/dispatch.html">Open the app preview</a></nav></div></header>
+
+<main><section class="band"><div class="wrap">
+<p class="eyebrow">The board in the yard</p>
+<h1 style="font-size:clamp(34px,5vw,52px)">One van to five. That's the firm Apex is built for.</h1>
+<p class="lede">Big enough that quoting eats your evenings. Small enough that you are still the one who checks every price. Pick your trade — the fixture job changes with it.</p>
+
+<div class="chip-row" role="group" aria-label="Filter by trade" id="tradeChips"></div>
+<div class="grid3" id="tradeGrid"></div>
+<p class="hint" id="tradeCount" role="status" aria-live="polite" style="margin-top:16px"></p>
+
+<div class="grid2" style="margin-top:44px;align-items:start">
+<div class="card"><h3>It fits if…</h3><ul class="check">
+<li>You quote after hours because the day is on the tools</li>
+<li>Your prices live in your head, a notebook, or old messages</li>
+<li>Customers wait days for a quote and go quiet</li>
+<li>You want the final say on every price that leaves</li></ul></div>
+<div class="card"><h3>It is not built for…</h3><ul class="check">
+<li>Call centres dispatching fifty vans</li>
+<li>Anyone who wants prices sent without checking them</li>
+<li>Firms that need Apex to hold customer money — it never does; payments run through Levy &amp; Loom</li></ul></div>
+</div>
+<p style="margin-top:34px"><a class="btn" href="get-started.html">Get started — £495 setup, then £79 a month</a></p>
+</div></section></main>
+
+<footer class="site"><div class="wrap foot-grid">
+<div><strong style="color:#fff;font-size:20px">APEX</strong> <span>Field Operations</span>
+<p>£495 setup + £79/month, paid through Levy &amp; Loom.</p></div>
+<nav aria-label="Footer" style="display:grid;gap:8px">
+<a href="index.html">Home</a><a href="how.html">How it works</a>
+<a href="get-started.html">Get started</a><a href="app/dispatch.html">App preview (fixtures)</a></nav>
+<p style="max-width:34ch">Private preview. Trade cards use labelled fixture jobs.</p>
+</div></footer>
+<script src="assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('index.html');
+const TRADES = [
+ { name:'Plumbing & Heating', icon:'🔧', job:'“Kitchen tap dripping, swap it Thursday, about an hour and a half, I will bring the tap.”',
+   pain:'The quote gets written up two nights later, if at all.' },
+ { name:'Electrical', icon:'⚡', job:'“Two light fittings to change, customer has bought them, two hours with testing.”',
+   pain:'Small jobs slip because each one needs its own write-up.' },
+ { name:'HVAC & Climate', icon:'🌡', job:'“Boiler service, filter change, check the flue, book it before the cold snap.”',
+   pain:'Seasonal rush, diary full, quotes queueing up behind you.' },
+ { name:'Carpentry & Joinery', icon:'🪚', job:'“Garden gate rehang, new hinges, plane the edge so it shuts clean.”',
+   pain:'Materials priced from memory, then argued about later.' },
+ { name:'General Maintenance', icon:'🧰', job:'“Three small jobs at one house — shelf, sealant, door handle. One visit.”',
+   pain:'Bits-and-pieces work never gets a tidy quote at all.' }
+];
+const chips = document.getElementById('tradeChips'), grid = document.getElementById('tradeGrid'),
+      count = document.getElementById('tradeCount');
+let filter = 'All trades';
+function render() {
+  chips.innerHTML = ['All trades', ...TRADES.map(t => t.name)].map(n =>
+    '<button type="button" class="chip" aria-pressed="' + (n === filter) + '" data-trade="' + esc(n) + '">' + esc(n) + '</button>').join('');
+  const shown = TRADES.filter(t => filter === 'All trades' || t.name === filter);
+  grid.innerHTML = shown.map(t =>
+    '<article class="card trade-card"><h3>' + t.icon + ' ' + esc(t.name) + '</h3>' +
+    '<p class="job">' + esc(t.job) + '</p><p><strong>The usual snag:</strong> ' + esc(t.pain) + '</p>' +
+    '<p><span class="pill pending">⛨ Draft waits at Pending Review</span></p>' +
+    '<p class="hint">Fixture job. In Apex this is spoken on Dispatch, priced from your rate card, and held until you approve it.</p></article>').join('');
+  count.textContent = 'Showing ' + shown.length + ' of ' + TRADES.length + ' trades.';
+  chips.querySelectorAll('[data-trade]').forEach(b => b.addEventListener('click', () => { filter = b.dataset.trade; render(); }));
+}
+render();
+</script></body></html>

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex app preview — Quotes, Pending Review</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app">
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data</b>. Approving here sends nothing. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main class="app-main">
+<div class="app-head"><div><p class="eyebrow">Quotes</p><h1>Waiting for your say-so</h1>
+<p class="lede" style="margin:6px 0 0">Every quote here is Pending Review until you decide. Nothing has gone to the customer.</p></div>
+<div class="chip-row" style="margin:0" role="group" aria-label="Filter quotes">
+<button type="button" class="chip" data-filter="Pending Review" aria-pressed="true">Pending Review</button>
+<button type="button" class="chip" data-filter="all" aria-pressed="false">All quotes</button></div></div>
+
+<div class="app-cols">
+<div><div id="queue" aria-label="Quotes queue"></div>
+<p class="notice info" id="queueEmpty" hidden>No quotes in this view. New drafts from Dispatch land here at Pending Review.</p></div>
+<div id="detail" aria-live="polite"></div>
+</div>
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html" aria-current="page"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script src="../assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('../index.html');
+let state = load(), filter = 'Pending Review';
+let selectedId = new URLSearchParams(location.search).get('quote') ||
+  (state.quotes.find(q => q.status === 'Pending Review') || state.quotes[0] || {}).id;
+
+function statusPill(s) {
+  const map = { 'Pending Review':'pending ⛨', 'Approved':'approved ✓',
+    'Change Requested':'change ✎', 'Rejected':'rejected ✕' };
+  const [cls, icon] = (map[s] || 'rejected •').split(' ');
+  return '<span class="pill ' + cls + '">' + icon + ' ' + esc(s) + '</span>';
+}
+function priceText(q) {
+  const t = quoteTotal(q);
+  return t === null ? '<span class="no-price">Price incomplete — tap to fix</span>'
+                    : '<strong class="mono">' + money(t) + '</strong>';
+}
+function renderQueue() {
+  const list = state.quotes.filter(q => filter === 'all' || q.status === filter);
+  document.getElementById('queueEmpty').hidden = list.length > 0;
+  document.getElementById('queue').innerHTML = list.map(q =>
+    '<button type="button" class="queue-card' + (q.id === selectedId ? ' selected' : '') +
+    '" data-open="' + esc(q.id) + '" aria-label="Open quote ' + esc(q.id) + ', ' + esc(q.title) + ', ' + esc(q.status) + '">' +
+    '<span class="top"><strong>' + esc(q.title) + '</strong>' + statusPill(q.status) + '</span>' +
+    '<span style="display:block;margin-top:6px">' + esc(q.customer) + ' · ' + esc(q.trade) + '</span>' +
+    '<span style="display:block;color:var(--muted);font-size:14px">' + esc(q.postcode) + ' · ' + esc(q.when) + ' · ' + esc(q.age) + '</span>' +
+    '<span style="display:block;margin-top:8px">' + priceText(q) +
+    ' <span class="tape" style="margin-left:8px">FIXTURE</span></span></button>').join('');
+  document.querySelectorAll('[data-open]').forEach(b =>
+    b.addEventListener('click', () => { selectedId = b.dataset.open; render(); }));
+}
+function renderDetail() {
+  const q = state.quotes.find(x => x.id === selectedId);
+  const box = document.getElementById('detail');
+  if (!q) { box.innerHTML = '<div class="card"><h3>Pick a quote</h3><p>Choose one from the queue to read it on the clipboard.</p></div>'; return; }
+  const total = quoteTotal(q), complete = total !== null, decided = q.status !== 'Pending Review' && q.status !== 'Change Requested';
+  box.innerHTML =
+  '<div class="clipboard"><div class="ticket">' +
+    '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
+    '<span class="tape">FIXTURE JOB · ' + esc(q.id) + '</span>' + statusPill(q.status) + '</div>' +
+    (q.status === 'Pending Review'
+      ? '<div class="notice" style="margin:16px 0">✈ Nothing has been sent.</div>'
+      : '<div class="notice info" style="margin:16px 0">Decision recorded in this preview: ' + esc(q.status) + '. In the live service only Approve sends anything.</div>') +
+    '<h3 style="font-size:27px">' + esc(q.title) + '</h3>' +
+    '<p style="margin:0 0 4px"><strong>' + esc(q.customer) + '</strong> · ' + esc(q.trade) + '<br>' +
+    esc(q.postcode) + ' · ' + esc(q.when) + '</p>' +
+    '<p style="margin:10px 0 0"><strong>Scope.</strong> ' + esc(q.scope) + '</p>' +
+    '<div class="perf"></div>' +
+    q.lines.map((line, i) => {
+      const t = lineTotal(line);
+      return '<div class="line-row" style="align-items:center"><span>' + esc(line.label) + '<br>' +
+        '<label class="hint">Qty <input class="qty-input mono" type="number" min="0" step="0.25" value="' + esc(line.qty) +
+        '" data-qty="' + i + '" aria-label="Quantity for ' + esc(line.label) + '"></label> ' +
+        '<label class="hint">Rate £<input class="rate-input mono" type="number" min="0" step="0.01" placeholder="blank" value="' +
+        (line.rate === null ? '' : esc(line.rate)) + '" data-rate="' + i +
+        '" aria-label="Rate for ' + esc(line.label) + ', blank means no price"></label></span>' +
+        (t === null ? '<span class="no-price">' + (line.rate === null || line.rate === '' ? 'Rate not set' : 'Check this line') + '</span>'
+                    : '<strong class="mono">' + money(t) + '</strong>') + '</div>';
+    }).join('') +
+    '<div class="total-row"><span>Total</span>' +
+      (complete ? '<span class="mono">' + money(total) + '</span>'
+                : '<span class="no-price">Not yet calculated</span>') + '</div>' +
+    (complete ? '' : '<p class="hint">ⓘ Complete the quote before approval. A blank rate means no price — Apex will not invent one, and £0 is only used when you type 0 yourself.</p>') +
+    '<div class="decisions">' +
+      '<button type="button" class="btn approve" id="approveBtn" ' + (!complete || decided ? 'disabled' : '') + '>✈ Approve &amp; send</button>' +
+      '<button type="button" class="btn change" id="changeBtn" ' + (decided ? 'disabled' : '') + '>✎ Needs a change</button>' +
+      '<button type="button" class="btn reject" id="rejectBtn" ' + (decided ? 'disabled' : '') + '>✕ Reject</button>' +
+    '</div>' +
+    '<p class="hint" id="decisionNote" role="status" aria-live="polite">' +
+      (decided ? 'This fixture quote is decided. Reset fixture data on Dispatch to run it again.' : '') + '</p>' +
+  '</div></div>';
+
+  box.querySelectorAll('[data-rate]').forEach(inp => inp.addEventListener('input', () => {
+    const line = q.lines[Number(inp.dataset.rate)];
+    line.rate = inp.value.trim() === '' ? null : Number(inp.value);
+    save(state); renderQueue(); renderDetailKeepFocus(inp.dataset.rate, 'rate');
+  }));
+  box.querySelectorAll('[data-qty]').forEach(inp => inp.addEventListener('input', () => {
+    q.lines[Number(inp.dataset.qty)].qty = Number(inp.value);
+    save(state); renderQueue(); renderDetailKeepFocus(inp.dataset.qty, 'qty');
+  }));
+  const decide = (status, msg) => () => {
+    if (status === 'Approved' && quoteTotal(q) === null) {
+      toast('Blocked: price is incomplete. Blank rate means no price — nothing sent.'); return;
+    }
+    q.status = status; q.age = 'Decided just now (fixture)'; save(state); render();
+    toast(msg);
+  };
+  const a = document.getElementById('approveBtn'), c = document.getElementById('changeBtn'), r = document.getElementById('rejectBtn');
+  if (a) a.addEventListener('click', decide('Approved', 'Approved (fixture). In the live service this one tap sends the quote — once.'));
+  if (c) c.addEventListener('click', decide('Change Requested', 'Sent back for a change (fixture). The customer still has nothing.'));
+  if (r) r.addEventListener('click', decide('Rejected', 'Rejected (fixture). Nothing sent to the customer.'));
+}
+function renderDetailKeepFocus(idx, kind) {
+  renderDetail();
+  const el = document.querySelector('[data-' + kind + '="' + idx + '"]');
+  if (el) { el.focus(); const v = el.value; el.value = ''; el.value = v; }
+}
+function render() { paintBadges(state); renderQueue(); renderDetail(); }
+document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
+  filter = b.dataset.filter;
+  document.querySelectorAll('[data-filter]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  renderQueue();
+}));
+render();
+</script></body></html>

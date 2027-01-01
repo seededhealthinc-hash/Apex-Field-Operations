@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How Apex works — job in, quote checked, customer answered</title>
+<link rel="stylesheet" href="assets/style.css"></head><body>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data only</b>. Nothing here is live, sent, or charged.</div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<nav class="main" aria-label="Website">
+<a href="index.html">Home</a><a href="how.html" aria-current="page">How it works</a>
+<a href="who.html">Who it's for</a><a href="get-started.html">Get started</a>
+<a class="btn small" href="app/dispatch.html">Open the app preview</a></nav></div></header>
+
+<main><section class="band"><div class="wrap">
+<p class="eyebrow">The day book</p>
+<h1 style="font-size:clamp(34px,5vw,52px)">Four entries. Same order, every job.</h1>
+<p class="lede">Apex works like a good day book: the job goes in, the quote waits for your eye, the customer hears back, and the diary holds the slot. Tap a step to see it in the app preview.</p>
+
+<div class="ledger-book" style="margin-top:34px">
+<div class="ledger-head"><span>APEX — DAILY LEDGER</span><span class="mono">Fixture page · nothing sent</span></div>
+
+<div class="ledger-row" data-step>
+<div class="step-no">1</div><div>
+<h3>🎙 You say the job</h3>
+<p>On Dispatch you tap the mic and talk, or you type. Customer, postcode, what needs doing, how long, what parts. You see the words back and fix anything wrong before it goes to the quote engine.</p>
+<p><a href="app/dispatch.html">Try Dispatch →</a></p></div></div>
+
+<div class="ledger-row" data-step>
+<div class="step-no">2</div><div>
+<h3>🧾 A quote is drafted from your rates — and stops</h3>
+<p>Labour and parts are priced from your rate card. If a rate is blank, that line has <strong>no price</strong> and the quote cannot be approved. Apex never fills the gap with a guess. The quote sits at <span class="pill pending">⛨ Pending Review</span> in your queue.</p>
+<p><a href="app/quotes.html">See the quotes queue →</a></p></div></div>
+
+<div class="ledger-row" data-step>
+<div class="step-no">3</div><div>
+<h3>✈ You approve, then the customer gets it</h3>
+<p>Approve &amp; send is the only door out. Needs a change sends it back. Reject bins it and the customer hears nothing. One tap, one send — tapping twice cannot send it twice.</p>
+<p><a href="app/quotes.html">Open a fixture quote →</a></p></div></div>
+
+<div class="ledger-row" data-step>
+<div class="step-no">4</div><div>
+<h3>📌 The slot is held, not promised</h3>
+<p>While a quote is being decided, the appointment can sit as a provisional hold. You confirm it, offer the next slot, or cancel it. The customer is never told a booking is confirmed before you have said so.</p>
+<p><a href="app/holds.html">See provisional holds →</a></p></div></div>
+</div>
+
+<div class="grid2" style="margin-top:36px;align-items:start">
+<div class="card"><h3>Walk it through yourself</h3>
+<p>Press the button and the four steps light up in order, with the state of the fixture job at each one.</p>
+<p><button class="btn" id="walkBtn" type="button">▶ Walk the fixture job through</button></p>
+<p class="notice info" id="walkState" role="status" aria-live="polite">Fixture job ready: “Replace kitchen tap”, not yet captured.</p></div>
+
+<div class="card"><h3>Route and travel time — said straight</h3>
+<p>Knowing how long it takes to get to the next job is part of the point of Apex, so it is treated as launch-essential work, not a nice extra. Live routing and travel times are being wired to Google Maps before launch.</p>
+<p>Until that is live and checked, Apex shows <strong>no travel time at all</strong> rather than a made-up one. You can see exactly how that honesty looks on the Route page.</p>
+<p><a href="app/route.html">See the Route page →</a></p></div>
+</div>
+</div></section></main>
+
+<footer class="site"><div class="wrap foot-grid">
+<div><strong style="color:#fff;font-size:20px">APEX</strong> <span>Field Operations</span>
+<p>£495 setup + £79/month, paid through Levy &amp; Loom.</p></div>
+<nav aria-label="Footer" style="display:grid;gap:8px">
+<a href="index.html">Home</a><a href="who.html">Who it's for</a>
+<a href="get-started.html">Get started</a><a href="app/dispatch.html">App preview (fixtures)</a></nav>
+<p style="max-width:34ch">Private preview. Every job on this page is a labelled fixture.</p>
+</div></footer>
+<script src="assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('index.html');
+const rows = [...document.querySelectorAll('[data-step]')];
+const states = [
+  'Step 1 of 4 — captured on Dispatch. Words checked by you. Nothing priced yet, nothing sent.',
+  'Step 2 of 4 — drafted and stopped at Pending Review. Rate blank, so no price. Approve is off.',
+  'Step 3 of 4 — you priced it and tapped Approve. Only now does the customer get the quote.',
+  'Step 4 of 4 — slot held provisionally until you confirm it. No promise made behind your back.'
+];
+let i = -1;
+document.getElementById('walkBtn').addEventListener('click', () => {
+  i = (i + 1) % rows.length;
+  rows.forEach((r, n) => r.classList.toggle('active', n === i));
+  document.getElementById('walkState').textContent = states[i];
+  rows[i].scrollIntoView({ block: 'center', behavior: 'smooth' });
+});
+</script></body></html>

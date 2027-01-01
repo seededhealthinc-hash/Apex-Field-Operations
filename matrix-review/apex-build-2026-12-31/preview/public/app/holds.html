@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex app preview — Provisional holds</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app">
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data</b>. Confirming here messages nobody. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main class="app-main">
+<div class="app-head"><div><p class="eyebrow">Holds</p><h1>Held, not promised</h1>
+<p class="lede" style="margin:6px 0 0">A provisional hold keeps the slot warm while the quote is decided. The customer is never told it is confirmed until you confirm it.</p></div></div>
+
+<div class="app-cols">
+<div id="holdsList" aria-label="Provisional holds"></div>
+<aside class="card"><h3>How a hold ends</h3>
+<ul class="check">
+<li><strong>Confirm hold</strong> — only after you have checked the job. This is the moment it becomes a booking.</li>
+<li><strong>Offer next slot</strong> — pick an alternative below; the customer gets that offer, not a confirmation.</li>
+<li><strong>Cancel hold</strong> — the slot is released and the customer is told plainly.</li></ul>
+<p class="notice info">Same slot offered twice? Apex spots the duplicate and will not send it again.</p>
+<p class="hint">All holds on this page are fixtures. Reset them any time from Dispatch.</p></aside>
+</div>
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script src="../assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('../index.html');
+let state = load();
+function pill(s) {
+  const cls = s === 'Confirmed' ? 'approved' : s === 'Cancelled' ? 'rejected' :
+              s.startsWith('Alternative') ? 'change' : 'hold';
+  return '<span class="pill ' + cls + '">📌 ' + esc(s) + '</span>';
+}
+function render() {
+  paintBadges(state);
+  document.getElementById('holdsList').innerHTML = state.holds.map(h => {
+    const open = h.status === 'Provisional hold';
+    return '<article class="card" style="margin-bottom:18px;border-left:10px solid #6366f1">' +
+    '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
+    '<span class="tape">FIXTURE HOLD · ' + esc(h.id) + '</span>' + pill(h.status) + '</div>' +
+    '<h3 style="font-size:23px;margin-top:14px">' + esc(h.job) + '</h3>' +
+    '<p style="margin:0"><strong>' + esc(h.customer) + '</strong><br>Slot held: <strong>' + esc(h.slot) + '</strong></p>' +
+    (h.offered ? '<p class="notice" style="margin-top:14px">Alternative offered (fixture): ' + esc(h.offered) + '</p>' : '') +
+    '<div class="field" style="margin-top:16px"><label class="lbl" for="alt-' + esc(h.id) + '">Alternative slot to offer</label>' +
+    '<select id="alt-' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>' +
+      h.alternatives.map(a => '<option>' + esc(a) + '</option>').join('') + '</select></div>' +
+    '<div class="decisions">' +
+      '<button type="button" class="btn approve" data-act="confirm" data-id="' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>✓ Confirm hold</button>' +
+      '<button type="button" class="btn change" data-act="offer" data-id="' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>↪ Offer next slot</button>' +
+      '<button type="button" class="btn reject" data-act="cancel" data-id="' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>✕ Cancel hold</button>' +
+    '</div></article>';
+  }).join('') || '<p class="notice info">No holds right now.</p>';
+
+  document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+    const h = state.holds.find(x => x.id === b.dataset.id);
+    if (!h || h.status !== 'Provisional hold') return;
+    if (b.dataset.act === 'confirm') {
+      h.status = 'Confirmed'; save(state); render();
+      toast('Hold confirmed (fixture). In the live service the customer now gets the confirmation.');
+    } else if (b.dataset.act === 'cancel') {
+      h.status = 'Cancelled'; save(state); render();
+      toast('Hold cancelled (fixture). Slot released, customer told plainly in the live service.');
+    } else {
+      const slot = document.getElementById('alt-' + h.id).value;
+      if (h.offered === slot) { toast('That exact slot was already offered — not sent twice.'); return; }
+      h.offered = slot; h.status = 'Alternative offered'; save(state); render();
+      toast('Alternative offered (fixture): ' + slot);
+    }
+  }));
+}
+render();
+</script></body></html>

@@ -807,3 +807,40 @@ Requested Matrix action: retest the remaining round-8 booking
 fixture on the new PR3 head, including order permutations, exact
 boundaries and a genuinely feasible sequential case. No merge,
 production write, deployment or spend.
+
+## Round 9 — integrated private preview bundle + CI workflow local (1 Jan 2027)
+
+Matrix round-8 verdict: VERIFIED local remediation, PARTIAL product,
+NOT release clearance; next priority was integrating verified slices
+into an authoritative private preview with recoverable web/app bundle
+and CI, full fixture workflows, separately gated real provider routes.
+
+Done locally (no merge/deploy/publish/spend/live activation):
+- `preview/` bundle: redesigned website+app pages (`preview/public/`,
+  from apex-preview-2026-12-31) + frontend api-client copy, served by
+  `preview/server.mjs` (loopback only, refuses production) with the
+  real backend under `/api/` via createApexApplication: auth, memory
+  persistence, dispatch with labelled fixture ETA provider, quotes,
+  holds, outbox. Register open in preview only.
+- Full fixture workflow test
+  (`preview/test/fixture-workflow.test.mjs`): pages 200 + traversal
+  refused; register → settings → dispatch (fixture ETA labelled,
+  Pending Review, customerSend false) → duplicate intake reconciles
+  → approve with reviewedVersion → replay duplicate → exactly one
+  queued customer-quote-approved outbox entry, pending, nothing sent.
+- Page/pricing checks: `preview/test-preview.cjs` 138/138.
+- CI workflow local: `.github/workflows/apex-ci.yml` + CI-README.md.
+  Honest limit: nested under matrix-review/ in this PR, so GitHub
+  will not run it until founder-approved move to repo root; CI
+  remains UNVERIFIED, no Actions result claimed.
+- Test evidence: core 87/87, backend 181/181, preview 138 + 2/2.
+
+Still unverified/blocked: page-by-page live-data rendering (pages
+still fixture-rendered; API wiring proven by workflow test), real
+per-leg Maps/ETA/attribution (key exists, billing linked 31 Dec, not
+used here), customer/calendar/Make/ServiceM8/Xero live legs, native
+(Codex), device/accessibility parity, APEX-045/047 release blockers.
+Launch NOT READY, no release clearance claimed.
+
+Requested Matrix action: retest integrated bundle + fixture workflow
+on new PR3 head. No merge, production write, deployment or spend.

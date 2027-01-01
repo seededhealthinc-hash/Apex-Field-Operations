@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex app preview — Settings, rate card and area</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app">
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data</b>. Settings save in this browser only. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main class="app-main">
+<div class="app-head"><div><p class="eyebrow">Settings</p><h1>Your rates, your patch</h1>
+<p class="lede" style="margin:6px 0 0">The rate card starts empty. A blank field means no price is quoted for that item — ever.</p></div></div>
+
+<div class="card" id="checklistCard" style="margin-bottom:22px">
+<h3>Getting set up <span class="tape">FIXTURE ACCOUNT</span></h3>
+<div class="progress" role="progressbar" aria-label="Setup progress" aria-valuemin="0" aria-valuemax="100" id="setupBar"><div style="width:0%"></div></div>
+<ul class="check" id="setupList" style="margin-bottom:0"></ul>
+</div>
+
+<form id="settingsForm">
+<details class="ledger" open><summary>🧾 Rate card — starts empty</summary>
+<p class="hint" style="padding-top:6px">Leave anything blank that you have not set. Blank is not £0 — it means Apex quotes no price for it and the quote waits for you.</p>
+<div class="form-grid">
+<div class="field"><label class="lbl" for="rate">Standard hourly rate (£/hr)</label>
+<input type="number" id="rate" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="firstHour">First hour (£)</label>
+<input type="number" id="firstHour" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="callout">Call-out charge (£)</label>
+<input type="number" id="callout" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="emergency">Emergency / out-of-hours rate (£/hr)</label>
+<input type="number" id="emergency" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="markup">Parts markup (%)</label>
+<input type="number" id="markup" min="0" step="0.5" placeholder="blank = no markup added" inputmode="decimal"></div>
+</div></details>
+
+<details class="ledger"><summary>📍 Service area</summary>
+<div class="form-grid" style="padding-top:10px">
+<div class="field"><label class="lbl" for="baseArea">Base postcode / town</label>
+<input type="text" id="baseArea" placeholder="e.g. Hammersmith W6"></div>
+<div class="field"><label class="lbl" for="radius">Radius you will travel (miles)</label>
+<input type="number" id="radius" min="0" step="1" placeholder="e.g. 8"></div>
+<div class="field"><label class="lbl" for="towns">Towns you cover</label>
+<input type="text" id="towns" placeholder="e.g. Hammersmith, Chiswick, Fulham"></div>
+</div></details>
+
+<details class="ledger"><summary>🕘 Hours &amp; capacity</summary>
+<div class="form-grid" style="padding-top:10px">
+<div class="field"><label class="lbl" for="hours">Working hours</label>
+<input type="text" id="hours" placeholder="e.g. Mon–Fri 8:00–17:30"></div>
+<div class="field"><label class="lbl" for="maxJobs">Most jobs in a day</label>
+<input type="number" id="maxJobs" min="1" step="1" placeholder="e.g. 4"></div>
+<div class="field"><label class="lbl" for="gap">Gap between jobs (minutes)</label>
+<input type="number" id="gap" min="0" step="5" placeholder="e.g. 30"></div>
+</div></details>
+
+<details class="ledger"><summary>👥 Team &amp; account</summary>
+<p style="padding-top:6px">One to five operatives. The owner sees rates and settings; operatives see their jobs. Invite links and sign-in belong to the live service — this preview has no accounts and no passwords.</p>
+<p class="notice info">Apex plan: <strong>£495 setup + £79/month</strong>, paid through <strong>Levy &amp; Loom</strong>. Apex never holds customer money.</p>
+</details>
+
+<label class="switch" for="autoConfirm" style="margin-bottom:18px">
+<input type="checkbox" id="autoConfirm">
+<span><strong>Auto-confirm fixed rate-card prices</strong><br>
+<span style="color:var(--muted)">Off by default, and it stays your choice. Even switched on, it only applies where every price comes straight off your rate card and every check passes. Anything blank, unusual, or incomplete still waits at Pending Review for you.</span></span>
+</label>
+
+<p class="notice err" id="settingsError" hidden role="alert"></p>
+<button class="btn" type="submit" style="width:100%;font-size:17px;padding:15px">Save settings (preview)</button>
+<p class="hint" style="text-align:center" id="savedNote" role="status" aria-live="polite"></p>
+</form>
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script src="../assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('../index.html');
+let state = load(); paintBadges(state);
+const FIELDS = ['rate','firstHour','callout','emergency','markup','baseArea','radius','towns','hours','maxJobs','gap'];
+FIELDS.forEach(id => { document.getElementById(id).value = state.settings[id] || ''; });
+document.getElementById('autoConfirm').checked = !!state.settings.autoConfirm;
+
+function checklist() {
+  const s = state.settings;
+  const items = [
+    ['Rate card started', s.rate !== '' && s.rate != null],
+    ['Service area set', !!(s.baseArea || s.towns)],
+    ['First quote captured', state.quotes.length > 3],
+    ['Settings saved', !!s.saved]
+  ];
+  const done = items.filter(([, ok]) => ok).length;
+  const pct = Math.round(done / items.length * 100);
+  const bar = document.getElementById('setupBar');
+  bar.setAttribute('aria-valuenow', pct); bar.firstElementChild.style.width = pct + '%';
+  document.getElementById('setupList').innerHTML = items.map(([label, ok]) =>
+    '<li style="' + (ok ? '' : 'color:var(--muted)') + '">' + (ok ? '' : '○ ') + esc(label) +
+    (ok ? ' — done' : ' — still to do') + '</li>').join('');
+  if (done === items.length)
+    document.getElementById('checklistCard').querySelector('h3').innerHTML =
+      'Set up ✓ <span class="tape">FIXTURE ACCOUNT</span>';
+}
+checklist();
+
+document.getElementById('settingsForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const err = document.getElementById('settingsError');
+  const bad = ['rate','firstHour','callout','emergency','markup','radius','maxJobs','gap']
+    .filter(id => { const v = document.getElementById(id).value.trim();
+                    return v !== '' && !(Number(v) >= 0); });
+  if (bad.length) { err.hidden = false;
+    err.textContent = 'Those numbers need fixing before saving. Nothing was saved.'; return; }
+  err.hidden = true;
+  FIELDS.forEach(id => { state.settings[id] = document.getElementById(id).value.trim(); });
+  state.settings.autoConfirm = document.getElementById('autoConfirm').checked;
+  state.settings.saved = true; save(state); checklist();
+  const blank = state.settings.rate === '';
+  document.getElementById('savedNote').textContent = blank
+    ? 'Saved (preview). Hourly rate is still blank, so labour quotes will show no price until you set it.'
+    : 'Saved (preview). New Dispatch drafts will use your £' + state.settings.rate + '/hr rate; parts still wait for your price.';
+  toast('Settings saved in this browser (fixture).');
+});
+document.getElementById('autoConfirm').addEventListener('change', e => {
+  toast(e.target.checked
+    ? 'Auto-confirm on (fixture) — fixed rate-card prices only, every check must pass. Save to keep it.'
+    : 'Auto-confirm off. Everything waits at Pending Review for you.');
+});
+</script></body></html>

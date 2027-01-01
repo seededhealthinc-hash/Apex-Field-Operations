@@ -1,0 +1,89 @@
+# Apex CI
+#
+# NOT ACTIVE YET: this file currently lives nested inside the Apex build
+# tree (submitted in PR #3 under matrix-review/apex-build-2026-12-31/).
+# GitHub only discovers workflows in /.github/workflows/ at the repository
+# root, so this workflow will NOT run until a founder-approved merge/move
+# places it at the repo root. See CI-README.md beside this file.
+#
+# No secrets, no deploy, no publish. Read-only token.
+
+name: Apex CI
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Core, backend and preview tests (Node 20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # The Apex tree may sit at the repo root (core/ + backend/ here) or
+      # nested under matrix-review/apex-build-2026-12-31/ as in PR #3.
+      # Resolve whichever layout is present so the same workflow works
+      # after the founder-approved move to the repo root either way.
+      - name: Locate Apex tree
+        shell: bash
+        run: |
+          if [ -f "core/package.json" ] && [ -f "backend/package.json" ]; then
+            echo "APEX_ROOT=." >> "$GITHUB_ENV"
+          elif [ -f "matrix-review/apex-build-2026-12-31/core/package.json" ] && [ -f "matrix-review/apex-build-2026-12-31/backend/package.json" ]; then
+            echo "APEX_ROOT=matrix-review/apex-build-2026-12-31" >> "$GITHUB_ENV"
+          else
+            echo "::error::Could not find core/package.json and backend/package.json at repo root or under matrix-review/apex-build-2026-12-31/"
+            exit 1
+          fi
+
+      # core/package.json and backend/package.json declare zero
+      # dependencies (test script: node --test), so no install step is
+      # needed. If dependencies are added later, add an install step here.
+      - name: Run core tests
+        shell: bash
+        run: |
+          cd "$APEX_ROOT/core"
+          npm test
+
+      - name: Run backend tests
+        shell: bash
+        run: |
+          cd "$APEX_ROOT/backend"
+          npm test
+
+      # Preview tests, guarded by existence so this step skips cleanly
+      # (without failing the job) in a tree with no preview integration.
+      # Precedence: the preview/test/ node:test suite (the integrated
+      # preview bundle tests, e.g. fixture-workflow.test.mjs) first;
+      # then a standalone preview/test-preview.js; then a
+      # preview-bundle/ or preview/ package test script.
+      - name: Run preview tests if present
+        shell: bash
+        run: |
+          if [ -f "$APEX_ROOT/preview/test-preview.cjs" ]; then node "$APEX_ROOT/preview/test-preview.cjs"; fi
+          if ls "$APEX_ROOT"/preview/test/*.test.mjs >/dev/null 2>&1 || ls "$APEX_ROOT"/preview/test/*.test.js >/dev/null 2>&1; then
+            node --test "$APEX_ROOT"/preview/test/*.test.mjs "$APEX_ROOT"/preview/test/*.test.js 2>/dev/null || node --test "$APEX_ROOT"/preview/test/*.test.mjs
+          elif [ -f "$APEX_ROOT/preview/test-preview.js" ]; then
+            node "$APEX_ROOT/preview/test-preview.js"
+          elif [ -f "$APEX_ROOT/preview-bundle/test-preview.js" ]; then
+            node "$APEX_ROOT/preview-bundle/test-preview.js"
+          elif [ -f "$APEX_ROOT/preview-bundle/package.json" ]; then
+            cd "$APEX_ROOT/preview-bundle"
+            npm test
+          elif [ -f "$APEX_ROOT/preview/package.json" ]; then
+            cd "$APEX_ROOT/preview"
+            npm test
+          else
+            echo "No preview tests present (no preview/test suite, preview/test-preview.js, preview-bundle tests, or preview package.json) - skipping."
+          fi
