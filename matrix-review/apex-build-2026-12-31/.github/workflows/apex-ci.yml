@@ -64,26 +64,22 @@ jobs:
 
       # Preview tests, guarded by existence so this step skips cleanly
       # (without failing the job) in a tree with no preview integration.
-      # Precedence: the preview/test/ node:test suite (the integrated
-      # preview bundle tests, e.g. fixture-workflow.test.mjs) first;
-      # then a standalone preview/test-preview.js; then a
-      # preview-bundle/ or preview/ package test script.
+      # Precedence: preview/package.json "test" script first (it runs
+      # test-preview.cjs plus the preview/test/ node:test suite); then a
+      # standalone preview/test-preview.js; then preview-bundle/ tests.
       - name: Run preview tests if present
         shell: bash
         run: |
-          if [ -f "$APEX_ROOT/preview/test-preview.cjs" ]; then node "$APEX_ROOT/preview/test-preview.cjs"; fi
-          if ls "$APEX_ROOT"/preview/test/*.test.mjs >/dev/null 2>&1 || ls "$APEX_ROOT"/preview/test/*.test.js >/dev/null 2>&1; then
-            node --test "$APEX_ROOT"/preview/test/*.test.mjs "$APEX_ROOT"/preview/test/*.test.js 2>/dev/null || node --test "$APEX_ROOT"/preview/test/*.test.mjs
+          if [ -f "$APEX_ROOT/preview/package.json" ]; then
+            cd "$APEX_ROOT/preview"
+            npm test
           elif [ -f "$APEX_ROOT/preview/test-preview.js" ]; then
             node "$APEX_ROOT/preview/test-preview.js"
-          elif [ -f "$APEX_ROOT/preview-bundle/test-preview.js" ]; then
-            node "$APEX_ROOT/preview-bundle/test-preview.js"
           elif [ -f "$APEX_ROOT/preview-bundle/package.json" ]; then
             cd "$APEX_ROOT/preview-bundle"
             npm test
-          elif [ -f "$APEX_ROOT/preview/package.json" ]; then
-            cd "$APEX_ROOT/preview"
-            npm test
+          elif [ -f "$APEX_ROOT/preview-bundle/test-preview.js" ]; then
+            node "$APEX_ROOT/preview-bundle/test-preview.js"
           else
-            echo "No preview tests present (no preview/test suite, preview/test-preview.js, preview-bundle tests, or preview package.json) - skipping."
+            echo "No preview tests present (no preview/package.json, preview/test-preview.js, or preview-bundle tests) - skipping."
           fi

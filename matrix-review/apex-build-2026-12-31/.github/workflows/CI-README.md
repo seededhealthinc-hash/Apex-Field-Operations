@@ -33,12 +33,11 @@ as "CI-verified" because of it.**
   `node --test`), so there is deliberately no install step. If
   dependencies are added later, an install step must be added too.
 - Runs preview tests **only if present**, in this precedence:
-  the `preview/test/` `node:test` suite (the integrated preview bundle
-  tests, e.g. `fixture-workflow.test.mjs`) first; then a standalone
-  `preview/test-preview.js`; then `preview-bundle/test-preview.js` or
-  `npm test` in a `preview-bundle/` / `preview/` package. In a tree
-  with no preview integration at all, that step skips cleanly with a
-  log message rather than failing the job.
+  `npm test` in `preview/` first (its `package.json` test script runs
+  `test-preview.cjs` plus the `preview/test/` `node:test` suite); then
+  a standalone `preview/test-preview.js`; then `preview-bundle/` tests.
+  In a tree with no preview integration at all, that step skips cleanly
+  with a log message rather than failing the job.
 
 ## What it deliberately does not do
 
