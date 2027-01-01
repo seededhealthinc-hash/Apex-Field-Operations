@@ -1,0 +1,16 @@
+{
+  "description": "Apex P0 core domain logic. Zero dependencies, pure functions, no I/O.",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "name": "apex-core",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

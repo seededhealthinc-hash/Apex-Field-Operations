@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apex — Live fixture workflow (private preview)</title>
+<link rel="stylesheet" href="../assets/style.css"></head>
+<body><main style="max-width:760px;margin:2rem auto;padding:1rem">
+<h1>Live fixture workflow</h1>
+<p>Private preview only. This page talks to the real verified backend
+in this bundle (<code>/api</code>) with fixture data and fixture ETA.
+Nothing is sent to a customer, charged, or published. Quotes stay
+<strong>Pending Review</strong> until approved here.</p>
+<button id="run" type="button">Run fixture job end to end</button>
+<pre id="out" aria-live="polite">Not run yet.</pre>
+</main>
+<script type="module">
+import { createApexApiClient } from '../assets/api-client.js';
+const out = document.getElementById('out');
+const log = (m) => { out.textContent += '\n' + m; };
+document.getElementById('run').addEventListener('click', async () => {
+  out.textContent = 'Running…';
+  try {
+    const stamp = Date.now();
+    const reg = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-apex-token-delivery': 'bearer' },
+      body: JSON.stringify({
+        businessName: 'Fixture Plumbing Ltd', displayName: 'Fixture Owner',
+        email: `owner-${stamp}@fixture.example.co.uk`,
+        password: 'Fixture-' + stamp + '-preview-only',
+      }),
+    });
+    if (!reg.ok) throw new Error('register failed: ' + reg.status);
+    const { sessionToken } = await reg.json();
+    const api = createApexApiClient({ baseUrl: '/api', tokenDelivery: 'bearer' });
+    api.setSessionToken(sessionToken);
+    await api.saveSettings({
+      serviceArea: { outwardPostcodes: ['SW6'] },
+      schedule: { workingDays: [1,2,3,4,5], startTime: '08:00', endTime: '17:00', bufferMinutes: 15 },
+      capacity: { maxJobsPerDay: 4, maxOperatives: 2 }, autoConfirmEnabled: false,
+    });
+    log('Settings saved (auto-confirm off).');
+    const tomorrow = new Date(Date.now() + 864e5);
+    tomorrow.setHours(9, 0, 0, 0);
+    const submitted = await api.submitDispatch({
+      source: 'manual',
+      customer: { name: 'Fixture Customer', email: 'customer@fixture.example.co.uk', phone: '07000000000' },
+      job: { trade: 'Plumbing', summary: 'Fix the leaking tap (fixture)',
+        siteAddress: '1 Fixture Street', sitePostcode: 'SW6 1AA',
+        appointmentAt: tomorrow.toISOString().slice(0, 19), appointmentTimeZone: 'Europe/London' },
+      originAddress: '2 Fixture Base Road, SW6 2BB',
+      lines: [{ description: 'Labour', quantity: 1, ratePence: 5000 }],
+    }, { intakeKey: 'intake-live-' + stamp });
+    const q = submitted.dispatch.quote;
+    log(`Quote ${q.id}: ${q.status}; ETA provider: ${submitted.dispatch.eta.provider} (fixture, not live Maps); customer send: ${submitted.dispatch.customerSend}`);
+    const { quotes } = await api.listQuotes();
+    log(`Quotes from backend: ${quotes.length}, first status ${quotes[0].status}. Approve in Quotes after review — nothing auto-sent.`);
+  } catch (e) { log('Failed honestly: ' + e.message); }
+});
+</script></body></html>

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
+<title>Get started with Apex — £495 setup, then £79 a month through Levy &amp; Loom</title><meta name="description" content="Get started with Apex: £495 setup, then £79 a month through Levy & Loom. Apex never holds your customers’ money.">
+<link rel="stylesheet" href="assets/style.css"></head><body><a class="skip-link" href="#main">Skip to content</a>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture data only</b>. This form sends nothing and charges nothing.</div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<nav class="main" aria-label="Website">
+<a href="index.html">Home</a><a href="how.html">How it works</a>
+<a href="who.html">Who it's for</a><a href="get-started.html" aria-current="page">Get started</a>
+<a class="btn small" href="app/dispatch.html">Open the app preview</a></nav></div></header>
+
+<main id="main"><section class="band"><div class="wrap grid2" style="align-items:start">
+<div>
+<p class="eyebrow">The ticket stub</p>
+<h1 style="font-size:clamp(34px,5vw,52px)">One price to set up. One price a month.</h1>
+<div class="clipboard price-ticket" style="margin:26px 0"><div class="ticket">
+<span class="tape">APEX FIELD OPERATIONS</span>
+<div class="line-row" style="margin-top:14px"><span>Setup — your rate card, area and hours put in with you</span>
+<span class="price-big mono">£495</span></div>
+<div class="perf"></div>
+<div class="line-row"><span>Then, every month</span><span class="price-big mono">£79<span style="font-size:18px">/month</span></span></div>
+<ul class="check">
+<li>Dispatch, quotes queue, provisional holds, settings</li>
+<li>Every quote held at Pending Review until you approve it</li>
+<li>Your rates only — blank rate, no price, no guessing</li>
+<li>Route and travel time wired to live maps before launch</li>
+</ul>
+<p class="notice info">Payments are taken through <strong>Levy &amp; Loom</strong>. Apex never holds your customers' money, and there is no free plan and no discount tier — the price above is the price.</p>
+</div></div>
+</div>
+
+<div class="card">
+<h2 style="font-size:28px">Start here</h2>
+<p>Tell us the basics. In the live service this goes to the Apex team and setup is booked with you. <strong>In this preview it goes nowhere</strong> — press the button and you will see exactly what would be sent.</p>
+<form id="startForm" novalidate>
+<div class="form-grid">
+<div class="field"><label class="lbl" for="bizName">Business name</label>
+<input type="text" id="bizName" autocomplete="organization" placeholder="e.g. Fixture Plumbing Ltd"></div>
+<div class="field"><label class="lbl" for="yourName">Your name</label>
+<input type="text" id="yourName" autocomplete="name" placeholder="e.g. Fixture Owner"></div>
+<div class="field"><label class="lbl" for="email">Email</label>
+<input type="email" id="email" autocomplete="email" placeholder="you@example.co.uk"></div>
+<div class="field"><label class="lbl" for="phone">Mobile</label>
+<input type="tel" id="phone" autocomplete="tel" placeholder="07…"></div>
+<div class="field"><label class="lbl" for="trade">Trade</label>
+<select id="trade"><option>Plumbing &amp; Heating</option><option>Electrical</option>
+<option>HVAC &amp; Climate</option><option>Carpentry &amp; Joinery</option>
+<option>General Maintenance / Handyman</option></select></div>
+<div class="field"><label class="lbl" for="team">Team size</label>
+<select id="team"><option>Just me</option><option>2–3 operatives</option><option>4–5 operatives</option></select></div>
+</div>
+<div class="field"><label class="lbl" for="area">Area you cover</label>
+<input type="text" id="area" placeholder="e.g. West London and nearby"></div>
+<p class="notice err" id="formError" hidden role="alert"></p>
+<button class="btn" type="submit" style="width:100%">Ask for setup — £495, then £79/month</button>
+<p class="hint">No card is taken on this page. Payment is arranged through Levy &amp; Loom when setup is booked.</p>
+</form>
+<div id="formDone" hidden>
+<p class="notice ok" role="status">✓ Preview only — nothing was sent and nothing was charged. Here is what the live form would pass on:</p>
+<div class="ticket" style="border:2px dashed var(--line);margin-top:14px" id="formSummary"></div>
+<p style="margin-top:16px"><a class="btn dark" href="app/dispatch.html">Now try the app preview →</a></p>
+</div>
+</div>
+</div></section></main>
+
+<footer class="site"><div class="wrap foot-grid">
+<div><strong style="color:#fff;font-size:20px">APEX</strong> <span>Field Operations</span>
+<p>£495 setup + £79/month, paid through Levy &amp; Loom.</p></div>
+<nav aria-label="Footer" style="display:grid;gap:8px">
+<a href="index.html">Home</a><a href="how.html">How it works</a>
+<a href="who.html">Who it's for</a><a href="app/dispatch.html">App preview (fixtures)</a></nav>
+<p style="max-width:34ch">Private preview. The form on this page sends nothing.</p>
+</div></footer>
+<script src="assets/apex.js"></script>
+<script>
+document.getElementById('logo').innerHTML = logoHTML('index.html');
+document.getElementById('startForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = id => document.getElementById(id).value.trim();
+  const err = document.getElementById('formError');
+  const missing = [['bizName','business name'],['yourName','your name'],['email','email']]
+    .filter(([id]) => !v(id)).map(([, label]) => label);
+  if (v('email') && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v('email'))) missing.push('a valid email');
+  if (missing.length) {
+    err.hidden = false;
+    err.textContent = 'Still needed: ' + missing.join(', ') + '. Nothing has been sent.';
+    return;
+  }
+  err.hidden = true;
+  const rows = [['Business', v('bizName')], ['Name', v('yourName')], ['Email', v('email')],
+    ['Mobile', v('phone') || '—'], ['Trade', v('trade')], ['Team', v('team')],
+    ['Area', v('area') || '—'], ['Price agreed on this page', '£495 setup + £79/month via Levy & Loom']];
+  document.getElementById('formSummary').innerHTML =
+    '<span class="tape">WHAT WOULD BE SENT</span>' +
+    rows.map(([k, val]) => '<div class="line-row"><span>' + esc(k) + '</span><strong>' + esc(val) + '</strong></div>').join('');
+  document.getElementById('startForm').hidden = true;
+  document.getElementById('formDone').hidden = false;
+});
+</script></body></html>
