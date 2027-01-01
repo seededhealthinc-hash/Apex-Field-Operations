@@ -41,6 +41,31 @@ class ExportChecks(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 verify(self.package(**changes))
 
+    def test_reuse(self):
+        from hashlib import sha256
+        from recover import find, record
+        folder = Path('apex.demo')
+        folder.mkdir(mode=0o700)
+        (folder / 'REVISION').write_text('abc\n')
+        with ZipFile(folder / 'web-payload.zip', 'w') as web:
+            web.writestr('index.html', b'original')
+        artifact = folder / 'App.zip'
+        receipt = Path('receipt')
+        for version in ['2.9.0', '0.0.1']:
+            with ZipFile(self.package(CFBundleShortVersionString=version)) as ipa, ZipFile(artifact, 'w') as out:
+                for name in ipa.namelist():
+                    out.writestr(name.replace('Payload/', 'App.xcarchive/Products/Applications/'), ipa.read(name))
+            (folder / 'SHA256').write_text(''.join(
+                sha256((folder / f).read_bytes()).hexdigest() + '  ' + f + '\n'
+                for f in ['App.zip', 'web-payload.zip', 'REVISION']))
+            if version == '2.9.0':
+                record(folder, receipt)
+                self.assertEqual(find(Path('.'), 'ios', 'abc', receipt.read_text()), artifact)
+            else:
+                self.assertIsNone(find(Path('.'), 'ios', 'abc', receipt.read_text()))
+                record(folder, receipt)
+                self.assertIsNone(find(Path('.'), 'ios', 'abc', receipt.read_text()))
+
 
 class SigningChecks(unittest.TestCase):
     def test_profile(self):

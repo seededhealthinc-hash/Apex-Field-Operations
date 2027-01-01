@@ -3,6 +3,9 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
+if [[ -n ${APEX_PRIVATE_DIR:-} ]]; then
+  python3 -B -c 'from recover import require_clean; require_clean()'
+fi
 out=$(python3 retention.py)
 echo "Private build directory: $out"
 git rev-parse HEAD > "$out/REVISION"
@@ -73,8 +76,12 @@ if [[ ${INTERNAL_EXPORT:-0} == 0 ]]; then
   cd "$native_dir"
   python3 -B - "$out" "$1" "$(git rev-parse HEAD)" <<'PYTHON'
 from pathlib import Path
-from recover import reopen
+from recover import reopen, record, receipt
 import sys
-print('Reopened verified output', reopen(Path(sys.argv[1]), sys.argv[2], sys.argv[3]))
+import os
+folder, platform, revision = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+print('Reopened verified output', reopen(folder, platform, revision))
+if 'APEX_PRIVATE_DIR' in os.environ:
+    record(folder, receipt(platform, revision))
 PYTHON
 fi

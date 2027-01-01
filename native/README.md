@@ -35,3 +35,10 @@ build without deleting previous output. Treat the local manifest as an
 integrity check only. Compare against trusted original build logs before use.
 CI also reopens the outputs before runner teardown. It has no persistent
 volume and never uploads binaries. Signed exports are outside this mechanism.
+
+Retained builds check native and app source cleanliness before allocation.
+For unsigned builds the original host stores the SHA256 manifest digest in
+an owner-only directory at ~/.apex-native-receipts outside the artifact root.
+Keep this host trusted. A receipt protects against artifact replacement alone,
+not compromise of the host. Recovery restages the pinned frontend and reruns
+package and metadata verification. Missing receipts require a new build.

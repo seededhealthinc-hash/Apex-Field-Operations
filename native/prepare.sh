@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-case "${1:-}" in android|ios) ;; *) exit 2;; esac
+case "${1:-}" in android|ios|stage) ;; *) exit 2;; esac
 node - <<'JS'
 const fs = require('node:fs'), assert = require('node:assert/strict')
 const config = require('./capacitor.config.json')
@@ -23,6 +23,7 @@ for(const icon of JSON.parse(fs.readFileSync('app/manifest.webmanifest')).icons)
   assert(fs.existsSync('app/'+icon.src))
 JS
 python3 -B preview.py
+if [[ $1 == stage ]]; then exit 0; fi
 node cap.cjs sync "$1"
 dest=ios/App/App/public
 if [[ $1 == android ]]; then dest=android/app/src/main/assets/public; fi
