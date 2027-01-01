@@ -1,7 +1,35 @@
 """Offline WebView content smoke test. Run from native after prepare.sh."""
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 import os
 from urllib.parse import urlsplit
+
+
+def check_typing_fallback(page):
+    # Exercise both offline fallbacks without prompting for a real microphone.
+    page.add_init_script("""
+        delete window.SpeechRecognition;
+        delete window.webkitSpeechRecognition;
+        Object.defineProperty(navigator, 'mediaDevices', {
+            value: sessionStorage.mockMic === 'denied' ? {
+                getUserMedia: async () => { throw new DOMException('Denied', 'NotAllowedError'); }
+            } : undefined
+        });
+    """)
+    notes = page.get_by_role('textbox', name='Job Scope & Parts')
+    for mode, message in [('unsupported', 'Voice not supported'), ('denied', 'Mic blocked')]:
+        page.evaluate('mode => sessionStorage.mockMic = mode', mode)
+        page.reload()
+        expect(page.locator('#view-intake')).to_be_visible()
+        notes.fill('Replace tap')
+        page.get_by_role('button', name='Start or stop voice dictation').tap(timeout=3000)
+        expect(page.locator('#recordingStatus')).to_contain_text(message)
+        expect(notes).to_have_value('Replace tap')
+        notes.tap(timeout=3000)
+        expect(notes).to_be_focused()
+        page.keyboard.press('End')
+        page.keyboard.type(' washer')
+        expect(notes).to_have_value('Replace tap washer')
+
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.getenv('CHROMIUM'))
@@ -33,7 +61,9 @@ with sync_playwright() as pw:
         page.get_by_role('link', name='Back to Apex').tap(timeout=3000)
         page.wait_for_url('http://localhost/index.html', timeout=3000)
         assert page.locator('#view-intake').is_visible()
+        check_typing_fallback(page)
         assert not errors, errors
         print(width, height, 'navigation and width OK')
+        print(width, height, 'reload and typing fallback OK (simulated unsupported and denied mic)')
         page.close()
     browser.close()

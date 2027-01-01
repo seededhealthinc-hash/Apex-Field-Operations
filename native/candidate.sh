@@ -56,12 +56,25 @@ if [[ "$artifact" == *.ipa ]]; then
   python3 signing.py "$out/inspect/Payload/App.app"
 fi
 python3 payload.py "$out/web-payload.zip"
+native_dir=$PWD
 cd "$out"
 test -f "$artifact"
 test -s REVISION
 cat REVISION
 unzip -tq "$artifact"
-shasum -a 256 "$artifact" web-payload.zip REVISION > SHA256
+files=("$artifact" web-payload.zip REVISION)
+if [[ $1 == android ]]; then files+=(manifest.xml); fi
+shasum -a 256 "${files[@]}" > SHA256
 cat SHA256
 shasum -a 256 -c SHA256
 python3 -c 'import os; assert not os.stat(".").st_mode & 0o077; print("Private directory verified")'
+
+if [[ ${INTERNAL_EXPORT:-0} == 0 ]]; then
+  cd "$native_dir"
+  python3 -B - "$out" "$1" "$(git rev-parse HEAD)" <<'PYTHON'
+from pathlib import Path
+from recover import reopen
+import sys
+print('Reopened verified output', reopen(Path(sys.argv[1]), sys.argv[2], sys.argv[3]))
+PYTHON
+fi

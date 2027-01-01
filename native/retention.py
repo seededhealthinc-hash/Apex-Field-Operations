@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 
-def allocate(base, checkout, retain):
+def validate_base(base, checkout, retain):
     if not base.is_absolute():
         raise ValueError('Expected absolute output directory')
     base = base.resolve(strict=True)
@@ -18,6 +18,11 @@ def allocate(base, checkout, retain):
         for path in ('/tmp', '/var/tmp', os.environ.get('TMPDIR'), os.environ.get('RUNNER_TEMP')):
             if path and Path(path).resolve() in (base, *base.parents):
                 raise ValueError('Retention requires storage outside temporary directories')
+    return base
+
+
+def allocate(base, checkout, retain):
+    base = validate_base(base, checkout, retain)
     return mkdtemp(prefix='apex.', dir=str(base))
 
 

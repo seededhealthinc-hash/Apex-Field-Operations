@@ -23,3 +23,15 @@ The retention check resolves symlinks and rejects the checkout, shared or foreig
 The original intake remains the entry point. Its generated copy links to five offline redesign pages with separate fixture storage and a return link. Use fictitious data only. The website, server workflow, API client and backend are excluded. No live rendering or customer delivery is implied.
 
 The first build needs Git access to the public handover commit pinned in preview.py. Subsequent builds can reuse the local Git objects. Each selected file must match the v3 manifest before staging. For a new handover review the allowlist, navigation paths and fixture behaviour before changing the pin.
+
+## Resuming a private unsigned build
+
+On each authorised build host set APEX_PRIVATE_DIR as above and run
+`python3 -B recover.py ios` or `python3 -B recover.py android` from native
+in a clean checkout. Use separate checkouts for parallel builds. The command
+reopens the matching platform and commit, rehashes each file and tests both
+ZIP containers. Missing or damaged checkpoints trigger a fresh unsigned
+build without deleting previous output. Treat the local manifest as an
+integrity check only. Compare against trusted original build logs before use.
+CI also reopens the outputs before runner teardown. It has no persistent
+volume and never uploads binaries. Signed exports are outside this mechanism.
