@@ -46,6 +46,14 @@ let decisionInFlight = false;
 // event and re-read inside the handlers (Matrix round-10: approval must
 // never bind to a saved version that differs from visible edits).
 let editState = { dirty: false, invalid: false };
+// Round-11 navigation guard: every path that would replace the rendered
+// detail (filter, same/other card, async refresh, page links, sign-out)
+// is blocked while visible edits are dirty/invalid or a save/decision
+// is in flight, so unsaved lines are never silently discarded. Only an
+// explicit Save or Discard clears the block. Late async responses are
+// re-checked before they may replace an active draft.
+let detailLoadSeq = 0;
+let refreshEditGuard = null;
 // One decisionId per tap; reused only if that tap's outcome is unknown.
 const pendingDecisionIds = {};
 
@@ -66,14 +74,47 @@ function showError(error) {
   el.textContent = errorText(error);
 }
 
-async function loadQueue() {
+// Fresh read of the visible inputs (never the cached editState, which a
+// reload could have reset). Returns a reason string, or null if a detail
+// reload may proceed. opts.bypassInFlight names the caller's own
+// in-flight operation ('save'/'decision') for internal post-operation
+// refreshes; dirty/invalid edits are never bypassed.
+function detailReloadBlock(opts = {}) {
+  if (detail) {
+    const box = document.getElementById('detail');
+    if (box && box.querySelector('[data-qty], [data-rate]')) {
+      editState = readLineEdits(box, detail);
+    }
+    if (editState.invalid) return 'unsaved line edits are incomplete or invalid';
+    if (editState.dirty) return 'unsaved line changes';
+  }
+  if (saveInFlight && opts.bypassInFlight !== 'save') return 'a save is still in flight';
+  if (decisionInFlight && opts.bypassInFlight !== 'decision') return 'a decision is still in flight';
+  return null;
+}
+function guardDetailReload(action, opts = {}) {
+  const reason = detailReloadBlock(opts);
+  if (!reason) return true;
+  showError(new Error('Blocked: ' + reason + ' on the quote you are reviewing, so ' + action +
+    ' would discard them. Save line changes or Discard edits first — nothing was changed and nothing was sent.'));
+  return false;
+}
+
+async function loadQueue(opts = {}) {
+  if (!guardDetailReload('reloading the quotes list', opts)) return false;
+  const seq = ++detailLoadSeq;
   const res = await api.listQuotes({ status: filter, limit: 50, offset: 0 });
+  if (seq !== detailLoadSeq) return false; // a newer load superseded this one
+  // The user may have started editing while the request was in flight:
+  // a late response must not replace the active draft.
+  if (!guardDetailReload('applying the refreshed quotes list', opts)) return false;
   quotes = res.quotes;
   if (!selectedId || !quotes.some(q => q.id === selectedId)) {
     selectedId = (quotes[0] || {}).id || null;
   }
   renderQueue();
-  if (selectedId) await loadDetail(selectedId); else renderDetail();
+  if (selectedId) return loadDetail(selectedId, opts);
+  return renderDetail();
 }
 
 function renderQueue() {
@@ -88,19 +129,22 @@ function renderQueue() {
     ' <span class="tape" style="margin-left:8px">BACKEND</span></span></button>').join('');
   document.querySelectorAll('[data-open]').forEach(b =>
     b.addEventListener('click', async () => {
-      if (b.dataset.open !== selectedId && (editState.dirty || editState.invalid || saveInFlight)) {
-        showError(new Error('Unsaved line changes on the quote you are reviewing. Save line changes or Discard edits before opening another quote — nothing was changed.'));
-        return;
-      }
+      // Same-card clicks reload the detail too, so they are guarded
+      // exactly like opening a different quote.
+      if (!guardDetailReload(b.dataset.open === selectedId ? 'reloading this quote' : 'opening another quote')) return;
       selectedId = b.dataset.open; renderQueue();
       try { await loadDetail(selectedId); } catch (e) { showError(e); }
     }));
 }
 
-async function loadDetail(id) {
+async function loadDetail(id, opts = {}) {
+  if (!guardDetailReload('loading a quote', opts)) return false;
+  const seq = ++detailLoadSeq;
   const res = await api.getQuote(id);
+  if (seq !== detailLoadSeq) return false;
+  if (!guardDetailReload('applying the loaded quote', opts)) return false;
   detail = res.quote;
-  renderDetail();
+  return renderDetail({ force: true });
 }
 
 // Read the visible qty/rate inputs and compare them with the saved
@@ -133,13 +177,17 @@ function readLineEdits(box, q) {
   return { lines, dirty, invalid };
 }
 
-function renderDetail() {
+function renderDetail(opts = {}) {
+  // Backstop: no caller may replace the rendered detail over an active
+  // draft. Internal fresh renders (post-save, just-loaded quote) pass
+  // force only after the guard checks above have already passed.
+  if (!opts.force && !guardDetailReload('replacing the quote on screen')) return false;
   const box = document.getElementById('detail');
   const q = detail;
   editState = { dirty: false, invalid: false };
   if (!q) {
     box.innerHTML = '<div class="card"><h3>Pick a quote</h3><p>Choose one from the queue to read it on the clipboard. Quotes load from the backend after sign-in.</p></div>';
-    return;
+    return true;
   }
   const complete = q.isPriceComplete;
   const decided = q.status !== 'Pending Review' && q.status !== 'Change Requested';
@@ -223,6 +271,7 @@ function renderDetail() {
     }
     return editState;
   }
+  refreshEditGuard = updateEditGuard;
   box.querySelectorAll('[data-qty], [data-rate]').forEach(el => {
     el.addEventListener('input', updateEditGuard);
     el.addEventListener('change', updateEditGuard);
@@ -254,7 +303,7 @@ function renderDetail() {
       detail = res.quote;
       saveInFlight = false;
       // Show the freshly returned version/total before any approval.
-      renderDetail();
+      renderDetail({ force: true });
       const freshNote = document.getElementById('decisionNote');
       if (freshNote) freshNote.textContent = 'Saved. Review freshly saved v' + detail.quoteVersion + (detail.isPriceComplete ? ', total ' + moneyPence(detail.totalPence) : ', price incomplete') + ' before approving.';
       toast('Lines saved on the backend. Review version v' + detail.quoteVersion + (detail.isPriceComplete ? ' (' + moneyPence(detail.totalPence) + ')' : '') + ' before approving.');
@@ -297,7 +346,6 @@ function renderDetail() {
         reviewedVersion: q.quoteVersion,
       });
       delete pendingDecisionIds[key];
-      decisionInFlight = false;
       const note = document.getElementById('decisionNote');
       if (type === 'approve') {
         toast('Approved on the backend. One send queued in the outbox (pending) — nothing actually sent in this preview.');
@@ -307,7 +355,14 @@ function renderDetail() {
         toast(type === 'change' ? 'Sent back for a change. The customer still has nothing.' : 'Rejected. Nothing sent to the customer.');
       }
       await paintBadgesFromApi();
-      await loadQueue();
+      // decisionInFlight stays set through the refresh so no other
+      // reload/navigation can interleave; the refresh bypasses only
+      // its own flag, never dirty/invalid edits made meanwhile.
+      try { await loadQueue({ bypassInFlight: 'decision' }); }
+      finally {
+        decisionInFlight = false;
+        if (refreshEditGuard) refreshEditGuard();
+      }
     } catch (e) {
       // Unknown outcome keeps the same decisionId for a safe retry;
       // a definite block also keeps it, so fixing the price and tapping again reconciles cleanly.
@@ -320,13 +375,31 @@ function renderDetail() {
   if (approveBtn) approveBtn.addEventListener('click', decide('approve'));
   if (changeBtn) changeBtn.addEventListener('click', decide('change'));
   if (rejectBtn) rejectBtn.addEventListener('click', decide('reject'));
+  return true;
 }
 
 document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', async () => {
+  if (!guardDetailReload('switching the quotes filter')) return;
   filter = b.dataset.filter;
   document.querySelectorAll('[data-filter]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   try { await loadQueue(); } catch (e) { showError(e); }
 }));
+
+// Leaving the page (app bar, back-to-website, logo) or signing out
+// would also discard the draft, so those paths share the same guard.
+document.addEventListener('click', (event) => {
+  const logout = event.target.closest && event.target.closest('#logoutBtn');
+  const link = event.target.closest && event.target.closest('a[href]');
+  const href = link ? link.getAttribute('href') : null;
+  if (!logout && (!href || href.startsWith('#'))) return;
+  if (!guardDetailReload(logout ? 'signing out' : 'leaving this page')) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}, true);
+window.addEventListener('beforeunload', (event) => {
+  if (detailReloadBlock()) { event.preventDefault(); event.returnValue = ''; }
+});
 
 bootAppPage({
   onReady: async () => { try { await loadQueue(); } catch (e) { showError(e); } },

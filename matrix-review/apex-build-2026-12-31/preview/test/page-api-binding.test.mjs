@@ -94,6 +94,26 @@ test('quotes approval guard covers dirty/invalid/save-in-flight edits (round-11)
   assert.match(browser, /no queued send/, 'browser regressions assert no queued send while dirty');
 });
 
+test('quotes detail-reload guard covers filter/card/async paths (round-12)', () => {
+  const html = read('public/app/quotes.html');
+  assert.match(html, /function detailReloadBlock\(opts = \{\}\)/, 'central reload block check');
+  assert.match(html, /function guardDetailReload\(action, opts = \{\}\)/, 'central reload guard');
+  assert.match(html, /editState = readLineEdits\(box, detail\)/, 'guard fresh-reads visible inputs, not cached state');
+  assert.match(html, /guardDetailReload\('switching the quotes filter'\)/, 'filter guarded before filter state changes');
+  assert.match(html, /reloading this quote/, 'same-card click guarded');
+  assert.match(html, /opening another quote/, 'other-card click guarded');
+  assert.match(html, /applying the refreshed quotes list/, 'late queue response re-checked');
+  assert.match(html, /applying the loaded quote/, 'late detail response re-checked');
+  assert.match(html, /seq !== detailLoadSeq/, 'stale async loads cannot replace the draft');
+  assert.match(html, /decisionInFlight && opts\.bypassInFlight !== 'decision'/, 'decision in flight blocks reloads');
+  assert.match(html, /saveInFlight && opts\.bypassInFlight !== 'save'/, 'save in flight blocks reloads');
+  assert.match(html, /beforeunload/, 'page unload guarded while dirty');
+  const browser = read('test/browser-workflow.mjs');
+  assert.match(browser, /filter click while dirty/, 'browser regression: filter while dirty');
+  assert.match(browser, /same-card click while dirty/, 'browser regression: same card while dirty');
+  assert.match(browser, /late refresh response/, 'browser regression: late async response');
+});
+
 test('route page keeps launch-essential Maps honesty, fixture ETA labelled', () => {
   const html = read('public/app/route.html');
   assert.match(html, /launch-essential/);

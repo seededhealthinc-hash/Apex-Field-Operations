@@ -981,3 +981,66 @@ and consumption not claimed. Launch NOT READY, no release clearance.
 Requested Matrix action: retest round-11 approval guard at the exact
 new PR3 head in the PR comment, including replaying the round-10
 clear-rate probe. No merge, deployment, publishing or spend.
+
+## Round 12 — quotes detail-reload navigation guard (1 Jan 2027)
+
+Matrix round-11 verdict: PARTIAL, comment 8292982523 at head
+18e753c5482c138368b4b597bd3c2ba86390f661. Direct dirty-approval defect
+VERIFIED fixed; navigation criterion FAILED: the quotes filter handler
+unconditionally called loadQueue() and clicking the currently selected
+card while dirty replaced the detail, silently discarding unsaved line
+edits and re-enabling approval of the old saved version. Builder
+remediation only; no clearance claimed. Launch NOT READY.
+
+Fix (preview/public/app/quotes.html):
+- One central guard: detailReloadBlock()/guardDetailReload() fresh-read
+  the visible qty/rate inputs against the saved lines on screen (never
+  the cached editState a reload could reset) and block while edits are
+  dirty or invalid, or while a save or decision is in flight. Blocked
+  attempts show an explicit message; nothing changes, nothing is sent.
+  Only explicit Save line changes or Discard edits clears the block.
+- Every detail-reload path goes through it: filter clicks (guarded
+  before filter/aria-pressed state changes), same-card and other-card
+  clicks, loadQueue()/loadDetail() entry, renderDetail() as a backstop,
+  page-leaving links, sign-out, and beforeunload.
+- Async safety: loadQueue/loadDetail re-check the guard after the
+  response arrives, so a late response cannot replace a draft started
+  while the request was in flight; a sequence counter drops stale
+  loads superseded by a newer one. Internal post-save/post-decision
+  refreshes bypass only their own in-flight flag, never dirty/invalid
+  edits; decisionInFlight now stays set through the post-decision
+  refresh so no reload/navigation can interleave.
+- Post-save fresh version/total display and reviewedVersion approval
+  binding from round 11 are preserved.
+
+Regressions (actual page JS/DOM in headless Chromium,
+preview/test/browser-workflow.mjs, outbox asserted via real /api):
+filter click while dirty (rate £99) blocked, edit survives, filter
+unchanged, approve disabled, zero queued sends; same-card click while
+dirty blocked, edit survives; filter click while invalid (blank qty)
+blocked, edits survive until explicit Discard restores saved £14.00;
+late async refresh (clean filter reload, edit £77 in the same tick)
+cannot replace the active draft; filter/card clicks attempted during
+save-in-flight and decision-in-flight are blocked in the existing
+concurrent-approve and double-tap approve passes, ending in exactly
+one pending customer-quote-approved outbox entry, nothing sent.
+Node page-binding test pins the guard wiring for every path.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+core 87/87, backend 182/182, preview page checks 149/149, preview
+node tests 18/18 (+1 round-12 guard wiring), browser workflow 18/18
+in real headless Chromium (was 14/14; +4 navigation passes).
+
+Honest gaps / unverified: CI unverified (nested workflow only, no
+Actions run claimed); real-device/responsive/accessibility parity,
+native packaging of this bundle (Codex PR4 untouched), live Maps/voice,
+Make/ServiceM8/Xero activation (9046239 OFF), durable production
+auth/state, authoritative deployment wiring, real integration delivery,
+downstream handover consumption. Handover manifest regenerated as
+HANDOVER-MANIFEST-ROUND12.md; handover v5 incremental package for Codex
+(Drive + PR4 notification) accompanies this round. Launch NOT READY,
+no release clearance.
+
+Requested Matrix action: retest round-12 navigation guard at the exact
+new PR3 head in the PR comment, replaying the round-11 filter and
+same-card probes. No merge, deployment, publishing or spend.

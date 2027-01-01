@@ -240,6 +240,57 @@ try {
   await waitFor('!document.getElementById("approveBtn").disabled', 'approve re-enabled after qty discard');
   pass('quotes guard: editing qty blocks approve/change/reject, no queued send, discard recovers');
 
+  // (c2) Round-12 navigation regressions (Matrix round-11 FAIL):
+  // filter and same-card clicks must not silently discard unsaved
+  // edits; invalid edits and late async refreshes are guarded too.
+  const lastRateValue = () => evaluate(`(() => { const r = document.querySelectorAll('[data-rate]'); return r[r.length - 1].value; })()`);
+  const filterPressed = () => evaluate(`[...document.querySelectorAll('[data-filter]')].map(b => b.dataset.filter + '=' + b.getAttribute('aria-pressed')).join(',')`);
+  await setLastRate('99');
+  await click('[data-filter="all"]');
+  await sleep(400);
+  if ((await lastRateValue()) !== '99') throw new Error('filter click while dirty discarded the edit: ' + await lastRateValue());
+  if ((await filterPressed()) !== 'Pending Review=true,all=false') throw new Error('filter changed while dirty: ' + await filterPressed());
+  if (!(await evaluate('document.getElementById("approveBtn").disabled'))) throw new Error('approve enabled after blocked filter click');
+  if (!(await evaluate('document.getElementById("pageError").textContent.includes("Blocked")'))) throw new Error('no blocked message after filter click while dirty');
+  if ((await outboxCount()) !== 0) throw new Error('queued send after filter click while dirty');
+  pass('quotes guard: filter click while dirty blocked, unsaved rate £99 survives, filter unchanged, no queued send');
+
+  await click('[data-open]');
+  await sleep(400);
+  if ((await lastRateValue()) !== '99') throw new Error('same-card click while dirty discarded the edit');
+  if ((await outboxCount()) !== 0) throw new Error('queued send after same-card click while dirty');
+  pass('quotes guard: same-card click while dirty blocked, unsaved rate survives, no queued send');
+
+  // Invalid edit (blank qty) also blocks filter/card reloads.
+  await evaluate(`(() => { const el = document.querySelector('[data-qty="0"]'); el.focus(); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await click('[data-filter="all"]');
+  await sleep(300);
+  if ((await evaluate(`document.querySelector('[data-qty="0"]').value`)) !== '') throw new Error('filter click while invalid discarded the edit');
+  if ((await lastRateValue()) !== '99') throw new Error('rate edit lost while invalid');
+  await click('#discardLinesBtn');
+  await waitFor('!document.getElementById("approveBtn").disabled', 'discard after invalid edit');
+  if ((await lastRateValue()) !== '14.00') throw new Error('discard did not restore saved rate after navigation blocks');
+  pass('quotes guard: filter click while invalid blocked, edits survive until explicit discard restores saved lines');
+
+  // Late async refresh: start a clean filter reload, edit in the same
+  // tick before the response lands; the response must not replace the
+  // active draft.
+  await evaluate(`(() => {
+    document.querySelector('[data-filter="all"]').click();
+    const rates = document.querySelectorAll('[data-rate]');
+    const el = rates[rates.length - 1];
+    el.focus(); el.value = '77';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await sleep(700);
+  if ((await lastRateValue()) !== '77') throw new Error('late refresh response replaced the active draft: ' + await lastRateValue());
+  if (!(await evaluate('document.getElementById("approveBtn").disabled'))) throw new Error('approve enabled after late refresh');
+  if ((await outboxCount()) !== 0) throw new Error('queued send after late refresh');
+  await click('#discardLinesBtn');
+  await click('[data-filter="Pending Review"]');
+  await waitFor('!document.getElementById("approveBtn").disabled && document.querySelector("[data-open]")', 'back to pending filter after discard');
+  pass('quotes guard: late refresh response cannot replace active draft, unsaved rate £77 survives, no queued send');
+
   // (d) Edit rate, save, and try to approve while the save is in
   // flight (same tick) -> blocked; after save, the freshly returned
   // version/total are displayed before approval is possible.
@@ -247,6 +298,8 @@ try {
   await waitFor('document.getElementById("approveBtn").disabled && !document.getElementById("saveLinesBtn").disabled', 'dirty rate blocks approve, save available');
   const inFlight = await evaluate(`(() => {
     document.getElementById('saveLinesBtn').click();
+    document.querySelector('[data-filter="all"]').click();
+    document.querySelector('[data-open]').click();
     const approve = document.getElementById('approveBtn');
     const disabledDuringSave = approve.disabled;
     approve.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -267,7 +320,10 @@ try {
   // (e) Edit/save/approve succeeds exactly once, even on double tap.
   await evaluate(`(() => {
     const b = document.getElementById('approveBtn');
-    b.click(); b.click();
+    b.click();
+    document.querySelector('[data-filter="all"]').click();
+    document.querySelector('[data-open]').click();
+    b.click();
     b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   })()`);
   await waitFor(`fetch('/api/outbox', { credentials: 'include' }).then(r => r.json())
