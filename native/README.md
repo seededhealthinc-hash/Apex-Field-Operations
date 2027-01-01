@@ -17,3 +17,9 @@ After local export, signing.py verifies the extracted app signature and compares
 For local retention set APEX_PRIVATE_DIR to an existing absolute, private, persistent directory outside the checkout. Each run creates a separate mode-700 directory. Verify it after retrieval by running shasum -a 256 -c SHA256 inside it and comparing REVISION with the reviewed commit. Hosted PR checks use the exact head SHA and temporary storage. The web-payload.zip hash covers the same staged files compared byte for byte against the packaged app. This ZIP alone cannot be installed.
 
 The retention check resolves symlinks and rejects the checkout, shared or foreign-owned retention roots and known temporary paths. It cannot guarantee a volume's lifetime. Confirm persistence by reopening the retained directory and rechecking hashes in a later session. Without APEX_PRIVATE_DIR the build is temporary.
+
+## Native fixture preview
+
+The original intake remains the entry point. Its generated copy links to five offline redesign pages with separate fixture storage and a return link. Use fictitious data only. The website, server workflow, API client and backend are excluded. No live rendering or customer delivery is implied.
+
+The first build needs Git access to the public handover commit pinned in preview.py. Subsequent builds can reuse the local Git objects. Each selected file must match the v3 manifest before staging. For a new handover review the allowlist, navigation paths and fixture behaviour before changing the pin.

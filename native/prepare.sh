@@ -22,7 +22,8 @@ fs.cpSync('icons','app/icons',{force:false,recursive:true})
 for(const icon of JSON.parse(fs.readFileSync('app/manifest.webmanifest')).icons)
   assert(fs.existsSync('app/'+icon.src))
 JS
+python3 -B preview.py
 node cap.cjs sync "$1"
 dest=ios/App/App/public
 if [[ $1 == android ]]; then dest=android/app/src/main/assets/public; fi
-cmp ../app/index.html "$dest/index.html"
+cmp app/index.html "$dest/index.html"
