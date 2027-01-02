@@ -144,6 +144,31 @@ test('offline states: banner live region + mutating guard sends nothing (APEX-04
   assert.match(browser, /back online: banner clears/, 'browser regression: banner clears and submit works online');
 });
 
+test('settings partial write: per-write tracking, no blanket no-change (APEX-048, round-14)', () => {
+  // Behavioural proof is the browser workflow (Fetch response pause +
+  // offline between the two PUTs, persisted state vs message, retry);
+  // these checks pin the settings page wiring.
+  const html = read('public/app/settings.html');
+  assert.match(html, /let settingsSaved = false;/, 'tracks settings sub-operation');
+  assert.match(html, /let rateSaved = false;/, 'tracks rate-card sub-operation');
+  assert.match(html, /settingsSaved = true;/, 'settings commit recorded');
+  assert.match(html, /rateSaved = true;/, 'rate-card commit recorded');
+  assert.match(html, /savedNote'\)\.textContent = '';/, 'stale success note cleared at submit start');
+  assert.match(html, /Partly saved: your area, hours and capacity were saved, but your rate card was NOT saved/,
+    'explicit partial message');
+  assert.match(html, /whether the rate card saved is unknown/, 'unknown rate outcome named honestly');
+  assert.match(html, /may already have been saved — do not assume nothing changed/,
+    'unknown first-write outcome never claims nothing changed');
+  assert.match(html, /error\.code === 'OFFLINE'/, 'offline-at-entry keeps accurate nothing-sent path');
+  assert.doesNotMatch(html, /Settings did not save\. Nothing was changed/,
+    'blanket no-change fallback removed');
+  const browser = read('test/browser-workflow.mjs');
+  assert.match(browser, /settings partial write: offline after first PUT commits/,
+    'browser regression: connectivity loss between writes');
+  assert.match(browser, /persisted capacity 6 \/ rate 5500 matched the message/,
+    'browser regression: persisted state compared with message + safe retry');
+});
+
 test('route page keeps launch-essential Maps honesty, fixture ETA labelled', () => {
   const html = read('public/app/route.html');
   assert.match(html, /launch-essential/);

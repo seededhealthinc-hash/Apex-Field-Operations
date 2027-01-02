@@ -116,8 +116,10 @@ try {
   const target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })).json();
   ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  const cdpEvents = [];
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
+    if (msg.method) { cdpEvents.push(msg); return; }
     if (msg.id && pending.has(msg.id)) {
       const { resolve, reject } = pending.get(msg.id);
       pending.delete(msg.id);
@@ -422,6 +424,81 @@ try {
     'same submit works back online');
   pass('offline: back online: banner clears, backend quotes/outbox unchanged by offline attempt (' +
     countsBeforeOffline + '), same preserved submit then lands Pending Review');
+
+  // 6b) Settings partial write (APEX-048, round-14; Matrix round-13
+  // FAIL): connectivity drops AFTER the first PUT (/settings) commits
+  // but before the second PUT (/rate-card). The page must say partly
+  // saved (settings saved, rate card NOT saved), never claim nothing
+  // was sent/changed, clear the stale earlier success note, preserve
+  // typing, and a retry without retyping must save the rate.
+  await goto('/app/settings.html');
+  await waitFor(bodyHas('Signed in as'), 'signed in on settings for partial-write check');
+  await waitFor('document.getElementById("maxJobs").value === "4" && document.getElementById("rate").value === "55.00"',
+    'settings loaded (capacity 4, rate 55)');
+  // Create a genuine stale success note first (the PR4 probe saw the
+  // earlier GBP55 saved note still visible during the partial failure).
+  await click('#saveBtn');
+  await waitFor('document.getElementById("savedNote").textContent.includes("55")', 'stale success note present');
+  await fill('maxJobs', '6');
+  await fill('rate', '60');
+  // Pause the /settings PUT response, drop offline, then release it:
+  // the first write commits server-side, the rate-card write is then
+  // refused by the offline guard before any request is sent.
+  await cdp('Fetch.enable', { patterns: [{ urlPattern: '*api/settings*', requestStage: 'Response' }] });
+  const pausedBefore = cdpEvents.filter((m) => m.method === 'Fetch.requestPaused').length;
+  await click('#saveBtn');
+  let paused = null;
+  for (let i = 0; i < 80 && !paused; i += 1) {
+    const hits = cdpEvents.filter((m) => m.method === 'Fetch.requestPaused');
+    if (hits.length > pausedBefore) paused = hits[hits.length - 1];
+    else await sleep(250);
+  }
+  if (!paused) throw new Error('settings PUT response was not paused by Fetch intercept');
+  await cdp('Network.emulateNetworkConditions', {
+    offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
+  });
+  await waitFor('navigator.onLine === false', 'browser offline between the two writes');
+  try {
+    await cdp('Fetch.continueResponse', { requestId: paused.params.requestId });
+  } catch {
+    await cdp('Fetch.continueRequest', { requestId: paused.params.requestId });
+  }
+  await cdp('Fetch.disable').catch(() => {});
+  await waitFor('document.getElementById("settingsError").textContent.includes("Partly saved")',
+    'partial-save message after connectivity loss between writes');
+  const partial = await evaluate(`(() => ({
+    error: document.getElementById('settingsError').textContent,
+    savedNote: document.getElementById('savedNote').textContent,
+    maxJobs: document.getElementById('maxJobs').value,
+    rate: document.getElementById('rate').value,
+  }))()`);
+  if (!partial.error.includes('area, hours and capacity were saved')) throw new Error('partial message does not say settings saved: ' + partial.error);
+  if (!partial.error.includes('rate card was NOT saved')) throw new Error('partial message does not say rate card not saved: ' + partial.error);
+  if (partial.error.includes('nothing was sent or changed')) throw new Error('false blanket nothing-changed claim after partial write: ' + partial.error);
+  if (partial.savedNote !== '') throw new Error('stale success note still visible during partial failure: ' + partial.savedNote);
+  if (partial.maxJobs !== '6' || partial.rate !== '60') throw new Error('typing not preserved after partial failure: ' + JSON.stringify(partial));
+  pass('settings partial write: offline after first PUT commits -> partly-saved message (settings saved, rate card NOT saved), no nothing-changed claim, stale success note cleared, typing preserved');
+
+  await cdp('Network.emulateNetworkConditions', {
+    offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  });
+  await waitFor('navigator.onLine === true', 'browser back online after partial write');
+  const persisted = await evaluate(`Promise.all([
+      fetch('/api/settings', { credentials: 'include' }).then(r => r.json()),
+      fetch('/api/rate-card', { credentials: 'include' }).then(r => r.json()),
+    ]).then(([s, r]) => s.settings.capacity.maxJobsPerDay + '/' + r.rateCard.hourlyRatePence)`);
+  if (persisted !== '6/5500') {
+    throw new Error('persisted state does not match partial message (capacity 6 saved, rate still 5500): ' + persisted);
+  }
+  // Safe retry without retyping: same preserved inputs save the rate.
+  await click('#saveBtn');
+  await waitFor('document.getElementById("savedNote").textContent.includes("60")', 'retry saves rate without retyping');
+  const afterRetry = await evaluate(`Promise.all([
+      fetch('/api/settings', { credentials: 'include' }).then(r => r.json()),
+      fetch('/api/rate-card', { credentials: 'include' }).then(r => r.json()),
+    ]).then(([s, r]) => s.settings.capacity.maxJobsPerDay + '/' + r.rateCard.hourlyRatePence)`);
+  if (afterRetry !== '6/6000') throw new Error('retry did not persist capacity 6 + rate 6000: ' + afterRetry);
+  pass('settings partial write: persisted capacity 6 / rate 5500 matched the message; back-online retry without retyping saved rate 6000, no duplicate');
 
   // 7) Live page autorun workflow.
   await goto('/app/live.html?autorun=1');

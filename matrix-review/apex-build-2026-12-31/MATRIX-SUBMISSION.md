@@ -1114,3 +1114,74 @@ Requested Matrix action: retest round-13 offline states at the
 exact new PR3 head in the PR comment, including an offline submit
 probe (nothing sent/queued, input preserved). No merge,
 deployment, publishing or spend.
+
+## Round 14 — Settings cross-request partial-write feedback (2 Jan 2027)
+
+Matrix round-13 verdict: comment 8304484896 (2 Jan 2027 10:11 UTC) at
+head 09704848221087d43eb792e125a9dd201458e12c, PARTIAL: offline-entry
+guard VERIFIED, cross-request Settings error-state FAILED, NOT release
+clearance. Defect: settings submit does PUT /settings then
+PUT /rate-card; connectivity dropping after the first PUT commits
+(capacity 4->6) before the rate-card PUT showed "nothing was sent or
+changed" — false partial-write feedback. PR4 comment 8304546971
+independently confirmed the probe and that a stale earlier success
+note (GBP55 saved) remained visible during the partial failure.
+Builder remediation only; no clearance claimed. Launch NOT READY.
+
+Fix (preview/public/app/settings.html only; app-api.js unchanged):
+- Tracks settingsSaved / rateSaved per sub-operation.
+- Failure after settings committed: explicit partial message —
+  "Partly saved: your area, hours and capacity were saved, but your
+  rate card was NOT saved." plus the offline-before-rate-sent detail
+  (never embedding the offline guard's blanket nothing-sent text),
+  typing preserved, reconnect + press Save again, retry safe
+  (idempotent PUTs, no duplicate).
+- Rate-card outcome unknown (in-flight/network error,
+  outcomeUnknown): says whether the rate card saved is unknown, do
+  not assume either way, retry safe or reload to check.
+- First PUT outcome unknown: "Outcome unknown ... may already have
+  been saved — do not assume nothing changed. Your rate card was not
+  sent yet." Never a blanket nothing-changed claim for an
+  acknowledged or in-flight request; the old fallback claiming
+  nothing was changed is removed.
+- Offline at entry keeps the accurate round-13 nothing-sent message
+  (guard refuses before any request).
+- Stale success note cleared at submit start, so an earlier "Saved"
+  can never sit next to a later failure. Inputs preserved in every
+  failure path.
+
+Regression (preview/test/browser-workflow.mjs, real headless
+Chromium, loopback fixture): genuine stale GBP55 success note created,
+capacity 4->6 and rate 55->60 typed, CDP Fetch pauses the /settings
+PUT response, network emulation drops offline, response released so
+the first write commits and the rate-card write is refused offline.
+Asserted: partly-saved message (settings saved, rate card NOT saved),
+no "nothing was sent or changed", stale success note gone, inputs
+preserved; back online persisted state capacity 6 / rate 5500 pence
+matches the message; retry without retyping persists rate 6000, no
+duplicate. Node page-binding test pins the per-write tracking and
+messages.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+core 87/87, backend 182/182, preview page checks 149/149, preview
+node tests 20/20 (+1 partial-write wiring), browser workflow 23/23
+in real headless Chromium (was 21/21; +2 partial-write passes,
+existing 21 still pass).
+
+Honest gaps / unverified: CI unverified (GitHub App lacks workflows
+permission, 403 on root workflow tree creation, not retried, no
+Actions run claimed; staged root workflow at
+~/workspace/apex-ci-root-staging/ updated to expect "23 passed, 0
+failed"); real-device/screen-reader parity, native packaging of this
+bundle (Codex PR4 untouched, comment only), live Maps/voice,
+Make/ServiceM8/Xero activation (9046239 OFF), durable production
+auth/state, authoritative deployment wiring, real integration
+delivery. Handover manifest regenerated as
+HANDOVER-MANIFEST-ROUND14.md; handover v6 incremental package for
+Codex accompanies this round. Launch NOT READY, no release clearance.
+
+Requested Matrix action: retest round-14 Settings partial-write
+feedback at the exact new PR3 head in the PR comment, replaying the
+connectivity-loss-between-writes probe (capacity/rate persisted state
+vs message, stale success note). No merge, deployment, publishing or
+spend.

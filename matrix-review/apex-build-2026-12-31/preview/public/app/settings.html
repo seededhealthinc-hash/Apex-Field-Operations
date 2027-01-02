@@ -168,6 +168,10 @@ document.getElementById('settingsForm').addEventListener('submit', async e => {
   const err = document.getElementById('settingsError');
   const fail = msg => { err.hidden = false; err.textContent = msg; };
   err.hidden = true;
+  // Round-14 (Matrix round-13 partial-write FAIL): clear any stale
+  // success note at submit start so an earlier "Saved" can never sit
+  // next to a later failure.
+  document.getElementById('savedNote').textContent = '';
   if (!signedIn) { fail('Sign in first (panel above) — settings save to the real backend. Nothing was saved.'); return; }
   const v = id => document.getElementById(id).value.trim();
   const money = { rate: poundsToPence(v('rate')), firstHour: poundsToPence(v('firstHour')),
@@ -185,6 +189,11 @@ document.getElementById('settingsForm').addEventListener('submit', async e => {
   const workingDays = [...document.querySelectorAll('[data-day]:checked')].map(cb => Number(cb.dataset.day));
   const btn = document.getElementById('saveBtn');
   btn.disabled = true;
+  // Settings save is TWO writes (PUT /settings, then PUT /rate-card).
+  // Track each sub-operation so a failure between them is reported as
+  // the partial save it is — never as a blanket "nothing changed".
+  let settingsSaved = false;
+  let rateSaved = false;
   try {
     const settingsRes = await api.saveSettings({
       serviceArea: { outwardPostcodes: outward, centrePostcode: centre, radiusMiles: radius },
@@ -194,6 +203,8 @@ document.getElementById('settingsForm').addEventListener('submit', async e => {
       autoConfirmEnabled: document.getElementById('autoConfirm').checked,
     });
     savedSettings = settingsRes.settings;
+    settingsSaved = true;
+    checklist();
     const rateRes = await api.saveRateCard({
       hourlyRatePence: money.rate, firstHourRatePence: money.firstHour,
       calloutFeePence: money.callout, emergencyRatePence: money.emergency,
@@ -201,13 +212,42 @@ document.getElementById('settingsForm').addEventListener('submit', async e => {
       fixedPriceJobs: savedRateCard?.fixedPriceJobs || [],
     });
     savedRateCard = rateRes.rateCard;
+    rateSaved = true;
     checklist();
     document.getElementById('savedNote').textContent = money.rate === null
       ? 'Saved to the backend. Hourly rate is still blank, so labour quotes will show no price until you set it.'
       : 'Saved to the backend. New Dispatch drafts will prefill your £' + v('rate') + '/hr rate; parts still wait for your price.';
     toast('Settings saved to the backend.');
   } catch (error) {
-    fail(errorText(error, 'Settings did not save. Nothing was changed.'));
+    // Inputs are never cleared in any failure path: what was typed
+    // stays on the page, and both PUTs are idempotent, so pressing
+    // Save again after reconnecting is a safe retry, not a duplicate.
+    if (settingsSaved && !rateSaved) {
+      if (error && error.outcomeUnknown) {
+        fail('Partly saved: your area, hours and capacity were saved, but the connection dropped while saving your rate card, so whether the rate card saved is unknown — do not assume it did or did not. What you typed is still on this page. Reconnect, then press Save again to be sure (retrying is safe and will not duplicate anything), or reload the page to check what is saved.');
+      } else {
+        // Never embed the offline guard's blanket nothing-sent text
+        // here: the first write DID commit, so it would be false.
+        const detail = error && error.code === 'OFFLINE'
+          ? 'You went offline before the rate card was sent.'
+          : errorText(error, 'The rate card save did not go through.');
+        fail('Partly saved: your area, hours and capacity were saved, but your rate card was NOT saved. ' +
+          detail +
+          ' What you typed is still on this page — reconnect, then press Save again. Retrying is safe and will not duplicate anything.');
+      }
+    } else if (!settingsSaved && error && error.code === 'OFFLINE') {
+      // Offline at entry: the guard refused before any request, so
+      // this nothing-sent message is accurate (round-13 behaviour).
+      fail(errorText(error));
+    } else if (!settingsSaved && error && error.outcomeUnknown) {
+      fail('Outcome unknown: the connection dropped while saving, so your area, hours and capacity may already have been saved — do not assume nothing changed. Your rate card was not sent yet. What you typed is still on this page. Reconnect, then press Save again (retrying is safe and will not duplicate anything), or reload the page to check what is saved.');
+    } else if (!settingsSaved) {
+      fail('Settings did not save: ' + errorText(error, 'The save did not go through.') +
+        ' Your rate card was not sent. What you typed is still on this page — check it and press Save again.');
+    } else {
+      fail('Outcome unknown: ' + errorText(error, 'The save did not finish cleanly.') +
+        ' What you typed is still on this page — reload to check what is saved, or press Save again (retrying is safe).');
+    }
   } finally { btn.disabled = false; }
 });
 
