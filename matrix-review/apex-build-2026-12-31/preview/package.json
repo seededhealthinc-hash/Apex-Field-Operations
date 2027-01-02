@@ -1,0 +1,15 @@
+{
+  "description": "Apex integrated private preview: redesigned pages + verified backend slices, fixture data, loopback only.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "apex-preview-bundle",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test-preview.cjs && node --test test/fixture-workflow.test.mjs test/page-api-binding.test.mjs",
+    "test:browser": "node test/browser-workflow.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

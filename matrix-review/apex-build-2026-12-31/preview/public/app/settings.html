@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
+<title>Apex app preview — Settings, rate card and area</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app"><a class="skip-link" href="#main">Skip to content</a>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture account, real backend</b>. Settings save to the backend, not this browser. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main id="main" class="app-main">
+<div id="authPanel"></div>
+
+<div class="app-head"><div><p class="eyebrow">Settings</p><h1>Your rates, your patch</h1>
+<p class="lede" style="margin:6px 0 0">Loaded from and saved to the backend (<code>GET/PUT /api/settings</code> + <code>/api/rate-card</code>). The rate card starts empty. A blank field means no price is quoted for that item — ever.</p></div></div>
+
+<div class="card" id="checklistCard" style="margin-bottom:22px">
+<h3>Getting set up <span class="tape">FIXTURE ACCOUNT</span></h3>
+<div class="progress" role="progressbar" aria-label="Setup progress" aria-valuemin="0" aria-valuemax="100" id="setupBar"><div style="width:0%"></div></div>
+<ul class="check" id="setupList" style="margin-bottom:0"><li>Sign in above to load settings from the backend.</li></ul>
+</div>
+
+<form id="settingsForm">
+<details class="ledger" open><summary>🧾 Rate card — starts empty</summary>
+<p class="hint" style="padding-top:6px">Leave anything blank that you have not set. Blank is not £0 — it means Apex quotes no price for it and the quote waits for you.</p>
+<div class="form-grid">
+<div class="field"><label class="lbl" for="rate">Standard hourly rate (£/hr)</label>
+<input type="number" id="rate" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="firstHour">First hour (£)</label>
+<input type="number" id="firstHour" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="callout">Call-out charge (£)</label>
+<input type="number" id="callout" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="emergency">Emergency / out-of-hours rate (£/hr)</label>
+<input type="number" id="emergency" min="0" step="0.01" placeholder="blank = no price" inputmode="decimal"></div>
+<div class="field"><label class="lbl" for="markup">Parts markup (%)</label>
+<input type="number" id="markup" min="0" step="0.5" placeholder="blank = no markup added" inputmode="decimal"></div>
+</div></details>
+
+<details class="ledger" open><summary>📍 Service area</summary>
+<div class="form-grid" style="padding-top:10px">
+<div class="field"><label class="lbl" for="outward">Outward postcodes you cover (comma separated)</label>
+<input type="text" id="outward" placeholder="e.g. SW6, W6, SW11"></div>
+<div class="field"><label class="lbl" for="centrePostcode">Centre postcode (with radius)</label>
+<input type="text" id="centrePostcode" placeholder="e.g. SW6 1AA"></div>
+<div class="field"><label class="lbl" for="radius">Radius you will travel (miles)</label>
+<input type="number" id="radius" min="0" step="1" placeholder="e.g. 8"></div>
+</div></details>
+
+<details class="ledger" open><summary>🕘 Hours &amp; capacity</summary>
+<div class="form-grid" style="padding-top:10px">
+<div class="field"><span class="lbl">Working days</span>
+<div id="workingDays" role="group" aria-label="Working days"></div></div>
+<div class="field"><label class="lbl" for="startTime">Start time</label>
+<input type="time" id="startTime" value="08:00"></div>
+<div class="field"><label class="lbl" for="endTime">End time</label>
+<input type="time" id="endTime" value="17:00"></div>
+<div class="field"><label class="lbl" for="maxJobs">Most jobs in a day</label>
+<input type="number" id="maxJobs" min="1" step="1" placeholder="e.g. 4"></div>
+<div class="field"><label class="lbl" for="operatives">Operatives (1–5)</label>
+<input type="number" id="operatives" min="1" max="5" step="1" value="1"></div>
+<div class="field"><label class="lbl" for="gap">Gap between jobs (minutes)</label>
+<input type="number" id="gap" min="0" step="5" placeholder="e.g. 30"></div>
+</div></details>
+
+<details class="ledger"><summary>👥 Team &amp; account</summary>
+<p style="padding-top:6px">One to five operatives. The owner sees rates and settings; operatives see their jobs. Invite links and sign-in belong to the live service.</p>
+<p class="notice info" id="planNote">Apex plan: <strong>£495 setup + £79/month</strong>, paid through <strong>Levy &amp; Loom</strong>. Apex never holds customer money.</p>
+</details>
+
+<label class="switch" for="autoConfirm" style="margin-bottom:18px">
+<input type="checkbox" id="autoConfirm">
+<span><strong>Auto-confirm fixed rate-card prices</strong><br>
+<span style="color:var(--muted)">Off by default, and it stays your choice. Even switched on, it only applies where every price comes straight off your rate card and every check passes. Anything blank, unusual, or incomplete still waits at Pending Review for you.</span></span>
+</label>
+
+<p class="notice err" id="settingsError" hidden role="alert"></p>
+<button class="btn" id="saveBtn" type="submit" style="width:100%;font-size:17px;padding:15px">Save settings to backend</button>
+<p class="hint" style="text-align:center" id="savedNote" role="status" aria-live="polite"></p>
+</form>
+
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script type="module">
+
+import { api, bootAppPage, esc, poundsToPence, penceToPoundsInput, toast, errorText } from '../assets/app-api.js';
+
+const DAYS = [[1,'Mon'],[2,'Tue'],[3,'Wed'],[4,'Thu'],[5,'Fri'],[6,'Sat'],[7,'Sun']];
+document.getElementById('workingDays').innerHTML = DAYS.map(([n, label]) =>
+  '<label style="display:inline-flex;gap:6px;align-items:center;margin:0 12px 8px 0;min-height:44px">' +
+  '<input type="checkbox" data-day="' + n + '"' + (n <= 5 ? ' checked' : '') + '> ' + label + '</label>').join('');
+
+let signedIn = false;
+let savedSettings = null;
+let savedRateCard = null;
+
+function checklist() {
+  const items = [
+    ['Rate card started', !!(savedRateCard && Number.isInteger(savedRateCard.hourlyRatePence))],
+    ['Service area set', !!(savedSettings && (savedSettings.serviceArea?.outwardPostcodes?.length || savedSettings.serviceArea?.centrePostcode))],
+    ['Hours & capacity saved', !!savedSettings],
+  ];
+  const done = items.filter(([, ok]) => ok).length;
+  const pct = Math.round(done / items.length * 100);
+  const bar = document.getElementById('setupBar');
+  bar.setAttribute('aria-valuenow', pct); bar.firstElementChild.style.width = pct + '%';
+  document.getElementById('setupList').innerHTML = items.map(([label, ok]) =>
+    '<li style="' + (ok ? '' : 'color:var(--muted)') + '">' + (ok ? '' : '○ ') + esc(label) +
+    (ok ? ' — done' : ' — still to do') + '</li>').join('');
+}
+
+async function load() {
+  const [settingsRes, rateCardRes, planRes] = await Promise.all([
+    api.getSettings(), api.getRateCard(), api.getPaymentPlan().catch(() => null),
+  ]);
+  savedSettings = settingsRes.settings;
+  savedRateCard = rateCardRes.rateCard;
+  if (savedRateCard) {
+    document.getElementById('rate').value = penceToPoundsInput(savedRateCard.hourlyRatePence);
+    document.getElementById('firstHour').value = penceToPoundsInput(savedRateCard.firstHourRatePence);
+    document.getElementById('callout').value = penceToPoundsInput(savedRateCard.calloutFeePence);
+    document.getElementById('emergency').value = penceToPoundsInput(savedRateCard.emergencyRatePence);
+    document.getElementById('markup').value =
+      savedRateCard.partsMarkupPercent == null ? '' : savedRateCard.partsMarkupPercent;
+  }
+  if (savedSettings) {
+    document.getElementById('outward').value =
+      (savedSettings.serviceArea?.outwardPostcodes || []).join(', ');
+    document.getElementById('centrePostcode').value = savedSettings.serviceArea?.centrePostcode || '';
+    document.getElementById('radius').value = savedSettings.serviceArea?.radiusMiles ?? '';
+    document.querySelectorAll('[data-day]').forEach(cb => {
+      cb.checked = (savedSettings.schedule?.workingDays || []).includes(Number(cb.dataset.day));
+    });
+    document.getElementById('startTime').value = savedSettings.schedule?.startTime || '08:00';
+    document.getElementById('endTime').value = savedSettings.schedule?.endTime || '17:00';
+    document.getElementById('gap').value = savedSettings.schedule?.bufferMinutes ?? '';
+    document.getElementById('maxJobs').value = savedSettings.capacity?.maxJobsPerDay ?? '';
+    document.getElementById('operatives').value = savedSettings.capacity?.maxOperatives ?? 1;
+    document.getElementById('autoConfirm').checked = !!savedSettings.autoConfirmEnabled;
+  }
+  if (planRes?.plan) {
+    const p = planRes.plan;
+    document.getElementById('planNote').innerHTML =
+      'Apex plan (from backend): <strong>£' + esc(Number.isInteger(p.setupPence) ? p.setupPence / 100 : 495) + ' setup + £' +
+      esc(Number.isInteger(p.monthlyPence) ? p.monthlyPence / 100 : 79) + '/month</strong>, paid through <strong>Levy &amp; Loom</strong>. Apex never holds customer money.';
+  }
+  checklist();
+}
+
+bootAppPage({
+  onReady: async () => {
+    signedIn = true;
+    try { await load(); } catch (e) {
+      const err = document.getElementById('settingsError');
+      err.hidden = false; err.textContent = errorText(e);
+    }
+  },
+  onSignedOut: () => { signedIn = false; },
+});
+
+document.getElementById('settingsForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const err = document.getElementById('settingsError');
+  const fail = msg => { err.hidden = false; err.textContent = msg; };
+  err.hidden = true;
+  // Round-14 (Matrix round-13 partial-write FAIL): clear any stale
+  // success note at submit start so an earlier "Saved" can never sit
+  // next to a later failure.
+  document.getElementById('savedNote').textContent = '';
+  if (!signedIn) { fail('Sign in first (panel above) — settings save to the real backend. Nothing was saved.'); return; }
+  const v = id => document.getElementById(id).value.trim();
+  const money = { rate: poundsToPence(v('rate')), firstHour: poundsToPence(v('firstHour')),
+    callout: poundsToPence(v('callout')), emergency: poundsToPence(v('emergency')) };
+  if (Object.values(money).some(x => x === undefined)) {
+    fail('Rates must be £0 or more, or blank for no price. Nothing was saved.'); return;
+  }
+  const markup = v('markup') === '' ? null : Number(v('markup'));
+  if (markup !== null && (!Number.isFinite(markup) || markup < 0)) {
+    fail('Parts markup must be 0% or more, or blank. Nothing was saved.'); return;
+  }
+  const outward = v('outward') ? v('outward').split(',').map(s => s.trim()).filter(Boolean) : [];
+  const centre = v('centrePostcode') || null;
+  const radius = v('radius') === '' ? null : Number(v('radius'));
+  const workingDays = [...document.querySelectorAll('[data-day]:checked')].map(cb => Number(cb.dataset.day));
+  const btn = document.getElementById('saveBtn');
+  btn.disabled = true;
+  // Settings save is TWO writes (PUT /settings, then PUT /rate-card).
+  // Track each sub-operation so a failure between them is reported as
+  // the partial save it is — never as a blanket "nothing changed".
+  let settingsSaved = false;
+  let rateSaved = false;
+  try {
+    const settingsRes = await api.saveSettings({
+      serviceArea: { outwardPostcodes: outward, centrePostcode: centre, radiusMiles: radius },
+      schedule: { workingDays, startTime: v('startTime'), endTime: v('endTime'),
+        bufferMinutes: v('gap') === '' ? 0 : Number(v('gap')) },
+      capacity: { maxJobsPerDay: Number(v('maxJobs')), maxOperatives: Number(v('operatives')) },
+      autoConfirmEnabled: document.getElementById('autoConfirm').checked,
+    });
+    savedSettings = settingsRes.settings;
+    settingsSaved = true;
+    checklist();
+    const rateRes = await api.saveRateCard({
+      hourlyRatePence: money.rate, firstHourRatePence: money.firstHour,
+      calloutFeePence: money.callout, emergencyRatePence: money.emergency,
+      partsMarkupPercent: markup,
+      fixedPriceJobs: savedRateCard?.fixedPriceJobs || [],
+    });
+    savedRateCard = rateRes.rateCard;
+    rateSaved = true;
+    checklist();
+    document.getElementById('savedNote').textContent = money.rate === null
+      ? 'Saved to the backend. Hourly rate is still blank, so labour quotes will show no price until you set it.'
+      : 'Saved to the backend. New Dispatch drafts will prefill your £' + v('rate') + '/hr rate; parts still wait for your price.';
+    toast('Settings saved to the backend.');
+  } catch (error) {
+    // Inputs are never cleared in any failure path: what was typed
+    // stays on the page, and both PUTs are idempotent, so pressing
+    // Save again after reconnecting is a safe retry, not a duplicate.
+    if (settingsSaved && !rateSaved) {
+      if (error && error.outcomeUnknown) {
+        fail('Partly saved: your area, hours and capacity were saved, but the connection dropped while saving your rate card, so whether the rate card saved is unknown — do not assume it did or did not. What you typed is still on this page. Reconnect, then press Save again to be sure (retrying is safe and will not duplicate anything), or reload the page to check what is saved.');
+      } else {
+        // Never embed the offline guard's blanket nothing-sent text
+        // here: the first write DID commit, so it would be false.
+        const detail = error && error.code === 'OFFLINE'
+          ? 'You went offline before the rate card was sent.'
+          : errorText(error, 'The rate card save did not go through.');
+        fail('Partly saved: your area, hours and capacity were saved, but your rate card was NOT saved. ' +
+          detail +
+          ' What you typed is still on this page — reconnect, then press Save again. Retrying is safe and will not duplicate anything.');
+      }
+    } else if (!settingsSaved && error && error.code === 'OFFLINE') {
+      // Offline at entry: the guard refused before any request, so
+      // this nothing-sent message is accurate (round-13 behaviour).
+      fail(errorText(error));
+    } else if (!settingsSaved && error && error.outcomeUnknown) {
+      fail('Outcome unknown: the connection dropped while saving, so your area, hours and capacity may already have been saved — do not assume nothing changed. Your rate card was not sent yet. What you typed is still on this page. Reconnect, then press Save again (retrying is safe and will not duplicate anything), or reload the page to check what is saved.');
+    } else if (!settingsSaved) {
+      fail('Settings did not save: ' + errorText(error, 'The save did not go through.') +
+        ' Your rate card was not sent. What you typed is still on this page — check it and press Save again.');
+    } else {
+      fail('Outcome unknown: ' + errorText(error, 'The save did not finish cleanly.') +
+        ' What you typed is still on this page — reload to check what is saved, or press Save again (retrying is safe).');
+    }
+  } finally { btn.disabled = false; }
+});
+
+</script></body></html>

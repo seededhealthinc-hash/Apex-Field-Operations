@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en-GB"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111827">
+<title>Apex app preview — Provisional holds</title><link rel="stylesheet" href="../assets/style.css"></head>
+<body class="app"><a class="skip-link" href="#main">Skip to content</a>
+<div class="preview-bar">PRIVATE PREVIEW — <b>fixture account, real backend</b>. Confirming here queues a message only — nobody is messaged. <a href="../index.html" style="color:#fdba74">Back to website</a></div>
+<header class="site"><div class="wrap nav"><span id="logo"></span>
+<span style="margin-left:auto" class="pill pending">⛨ <span data-pending-badge>0</span>&nbsp;Pending Review</span></div></header>
+
+<main id="main" class="app-main">
+<div id="authPanel"></div>
+
+<div class="app-head"><div><p class="eyebrow">Holds</p><h1>Held, not promised</h1>
+<p class="lede" style="margin:6px 0 0">Loaded from the backend (<code>GET /api/holds</code>). A provisional hold keeps the slot warm while the quote is decided. The customer is never told it is confirmed until you confirm it.</p></div></div>
+
+<p class="notice err" id="pageError" hidden role="alert"></p>
+<div class="app-cols">
+<div id="holdsList" aria-label="Provisional holds"><p class="notice info">Sign in above to load holds from the backend.</p></div>
+<aside class="card"><h3>How a hold ends</h3>
+<ul class="check">
+<li><strong>Confirm hold</strong> — only after you have checked the job. The backend re-checks area, hours, capacity and travel before confirming; if a check fails it blocks and tells you why.</li>
+<li><strong>Offer next slot</strong> — pick an alternative below; the customer gets that offer, not a confirmation.</li>
+<li><strong>Cancel hold</strong> — the slot is released and the customer is told plainly.</li></ul>
+<p class="notice info">Same slot offered twice? Apex spots the duplicate and will not send it again. In this preview every customer message only queues in the outbox — nothing actually leaves.</p></aside>
+</div>
+
+</main>
+
+<nav class="appbar" aria-label="App"><div class="inner">
+<a href="dispatch.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4"/></svg>Dispatch</a>
+<a href="quotes.html"><span class="badge" data-pending-badge hidden>0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Quotes</a>
+<a href="holds.html" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></svg>Holds</a>
+<a href="route.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Route</a>
+<a href="settings.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg>Settings</a>
+</div></nav>
+
+<script type="module">
+
+import { api, bootAppPage, esc, toast, errorText, whenText } from '../assets/app-api.js';
+
+let holds = [];
+let quotesById = {};
+const pendingTransitionIds = {};
+
+function pill(s) {
+  const cls = s === 'Confirmed' ? 'approved' : s === 'Cancelled' ? 'rejected' :
+              s.startsWith('Alternative') ? 'change' : 'hold';
+  return '<span class="pill ' + cls + '">📌 ' + esc(s) + '</span>';
+}
+function showError(error) {
+  const el = document.getElementById('pageError');
+  el.hidden = false;
+  el.textContent = errorText(error);
+}
+function slotText(slot) {
+  if (!slot) return 'No slot recorded';
+  return whenText(slot.startsAt) + ' – ' + whenText(slot.endsAt);
+}
+function localInputValue(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+    'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+async function load() {
+  const [holdsRes, quotesRes] = await Promise.all([
+    api.listHolds(),
+    api.listQuotes({ status: 'all', limit: 50, offset: 0 }),
+  ]);
+  holds = holdsRes.holds;
+  quotesById = Object.fromEntries(quotesRes.quotes.map(q => [q.id, q]));
+  render();
+}
+
+function render() {
+  const box = document.getElementById('holdsList');
+  if (!holds.length) {
+    box.innerHTML = '<p class="notice info">No holds on the backend right now. A Dispatch job that fails a booking check (area, hours, capacity, travel) lands here as a provisional hold.</p>';
+    return;
+  }
+  box.innerHTML = holds.map(h => {
+    const q = quotesById[h.quoteId] || {};
+    const open = h.status === 'Held' || h.status === 'Alternative Offered';
+    const altStart = h.slot ? new Date(new Date(h.slot.startsAt).getTime() + 864e5).toISOString() : '';
+    const altEnd = h.slot ? new Date(new Date(h.slot.endsAt).getTime() + 864e5).toISOString() : '';
+    return '<article class="card" style="margin-bottom:18px;border-left:10px solid #6366f1">' +
+    '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
+    '<span class="tape">BACKEND HOLD · ' + esc(h.id) + '</span>' + pill(h.status) + '</div>' +
+    '<h3 style="font-size:23px;margin-top:14px">' + esc(q.summary || 'Job') + '</h3>' +
+    '<p style="margin:0"><strong>' + esc(q.customerName || 'Customer') + '</strong>' +
+    (q.sitePostcode ? ' · ' + esc(q.sitePostcode) : '') +
+    '<br>Slot held: <strong>' + esc(slotText(h.slot)) + '</strong>' +
+    '<br>Quote: ' + esc(q.status || 'see Quotes') + '</p>' +
+    (h.alternativeSlot ? '<p class="notice" style="margin-top:14px">Alternative offered: ' + esc(slotText(h.alternativeSlot)) + '</p>' : '') +
+    '<div class="form-grid" style="margin-top:16px">' +
+    '<div class="field"><label class="lbl" for="altStart-' + esc(h.id) + '">Alternative slot starts</label>' +
+    '<input type="datetime-local" id="altStart-' + esc(h.id) + '" value="' + esc(localInputValue(altStart)) + '" ' + (open ? '' : 'disabled') + '></div>' +
+    '<div class="field"><label class="lbl" for="altEnd-' + esc(h.id) + '">Alternative slot ends</label>' +
+    '<input type="datetime-local" id="altEnd-' + esc(h.id) + '" value="' + esc(localInputValue(altEnd)) + '" ' + (open ? '' : 'disabled') + '></div></div>' +
+    '<div class="decisions">' +
+      '<button type="button" class="btn approve" data-act="confirm" data-id="' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>✓ Confirm hold</button>' +
+      '<button type="button" class="btn change" data-act="alternative" data-id="' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>↪ Offer next slot</button>' +
+      '<button type="button" class="btn reject" data-act="cancel" data-id="' + esc(h.id) + '" ' + (open ? '' : 'disabled') + '>✕ Cancel hold</button>' +
+    '</div></article>';
+  }).join('');
+
+  box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', async () => {
+    const h = holds.find(x => x.id === b.dataset.id);
+    if (!h) return;
+    const action = b.dataset.act;
+    let alternativeSlot = null;
+    if (action === 'alternative') {
+      const start = document.getElementById('altStart-' + h.id).value;
+      const end = document.getElementById('altEnd-' + h.id).value;
+      if (!start || !end) { showError(new Error('Pick an alternative slot start and end first. Nothing was sent.')); return; }
+      alternativeSlot = {
+        startsAt: new Date(start).toISOString(),
+        endsAt: new Date(end).toISOString(),
+      };
+    }
+    const key = h.id + ':' + action;
+    if (!pendingTransitionIds[key]) {
+      pendingTransitionIds[key] = 'hold-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
+    }
+    b.disabled = true;
+    try {
+      const res = await api.decideHold(h.id, {
+        action, alternativeSlot, transitionId: pendingTransitionIds[key],
+      });
+      delete pendingTransitionIds[key];
+      toast(action === 'confirm'
+        ? 'Hold confirmed on the backend. Confirmation queued in the outbox — nothing actually sent in this preview.'
+        : action === 'cancel'
+          ? 'Hold cancelled on the backend. Slot released; message queued only in this preview.'
+          : 'Alternative offered on the backend: ' + slotText(res.hold.alternativeSlot) + '. Queued only in this preview.');
+      document.getElementById('pageError').hidden = true;
+      await load();
+    } catch (e) {
+      // Gate blocks and unknown outcomes keep the same transitionId so
+      // fixing the cause and tapping again reconciles without a
+      // duplicate customer message.
+      showError(e);
+      b.disabled = false;
+    }
+  }));
+}
+
+bootAppPage({
+  onReady: async () => { try { await load(); } catch (e) { showError(e); } },
+  onSignedOut: () => {},
+});
+
+</script></body></html>
