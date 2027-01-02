@@ -114,6 +114,36 @@ test('quotes detail-reload guard covers filter/card/async paths (round-12)', () 
   assert.match(browser, /late refresh response/, 'browser regression: late async response');
 });
 
+test('offline states: banner live region + mutating guard sends nothing (APEX-048, round-13)', () => {
+  // Behavioural proof is the real-DOM browser workflow (CDP network
+  // emulation); these checks pin the shared wiring in app-api so no
+  // app page can silently lose it.
+  const appApi = read('public/assets/app-api.js');
+  assert.match(appApi, /navigator\.onLine === false/, 'offline detected from navigator.onLine');
+  assert.match(appApi, /id = 'offlineBanner'/, 'offline banner element');
+  assert.match(appApi, /setAttribute\('role', 'status'\)/, 'banner is a status live region');
+  assert.match(appApi, /setAttribute\('aria-live', 'polite'\)/, 'banner announces via aria-live');
+  assert.match(appApi, /addEventListener\('offline', paintOfflineBanner\)/, 'offline event shows banner');
+  assert.match(appApi, /addEventListener\('online', paintOfflineBanner\)/, 'online event clears banner');
+  assert.match(appApi, /export function installOfflineBanner\(\)/, 'banner installer exported');
+  assert.match(appApi, /installOfflineBanner\(\);\n  paintLogo\(\);/, 'every app page boot installs the banner');
+  assert.match(appApi, /You're offline, so nothing was sent or changed/, 'plain-English offline message');
+  assert.match(appApi, /outcomeUnknown: false/, 'offline refusal is definite: request never sent');
+  for (const method of ['submitDispatch', 'decideQuote', 'decideHold', 'reviseQuoteLines',
+    'saveSettings', 'saveRateCard', 'createHold', 'login', 'register', 'logout']) {
+    assert.ok(appApi.includes(`'${method}'`), `mutating guard covers ${method}`);
+  }
+  assert.match(appApi, /if \(isOffline\(\)\) \{\n      installOfflineBanner\(\); \/\/ make sure the banner is showing\n      throw offlineError\(\);/,
+    'guard refuses before any request while offline');
+  const css = read('public/assets/style.css');
+  assert.match(css, /\.offline-banner\{/, 'banner styled visibly');
+  const browser = read('test/browser-workflow.mjs');
+  assert.match(browser, /emulateNetworkConditions/, 'browser regression uses real network emulation');
+  assert.match(browser, /offline banner appears/, 'browser regression: banner appears offline');
+  assert.match(browser, /offline submit sends nothing/, 'browser regression: offline submit sends nothing, input preserved');
+  assert.match(browser, /back online: banner clears/, 'browser regression: banner clears and submit works online');
+});
+
 test('route page keeps launch-essential Maps honesty, fixture ETA labelled', () => {
   const html = read('public/app/route.html');
   assert.match(html, /launch-essential/);

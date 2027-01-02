@@ -363,7 +363,67 @@ try {
   await waitFor(bodyHas('launch-essential'), 'route Maps honesty');
   pass('route: stops from backend quotes/holds, fixture/no-live-Maps honesty shown');
 
-  // 6) Live page autorun workflow.
+  // 6) Offline states (APEX-048, round-13): real CDP network
+  // emulation on the dispatch page. Banner appears, an offline
+  // submit sends/queues nothing and preserves the typed input, then
+  // back online the banner clears and the same submit works.
+  await goto('/app/dispatch.html');
+  await waitFor(bodyHas('Signed in as'), 'signed in on dispatch for offline check');
+  await fill('clientName', 'Offline Fixture Customer');
+  await fill('clientPhone', '07000000001');
+  await fill('siteAddress', '3 Offline Street');
+  await fill('sitePostcode', 'SW6 1AA');
+  await fill('jobTitle', 'Fix offline tap');
+  await fill('originAddress', '2 Fixture Base Road, SW6 2BB');
+  await fill('jobNotes', 'Fix the offline tap and check for leaks (fixture).');
+  await fill('appointmentTime', `${datePart}T13:00`);
+  const backendCounts = () => evaluate(`Promise.all([
+      fetch('/api/quotes?status=' + encodeURIComponent('Pending Review') + '&limit=50&offset=0', { credentials: 'include' }).then(r => r.json()),
+      fetch('/api/outbox', { credentials: 'include' }).then(r => r.json()),
+    ]).then(([q, o]) => q.quotes.length + '/' + o.outbox.length)`);
+  const countsBeforeOffline = await backendCounts();
+  await cdp('Network.enable');
+  await cdp('Network.emulateNetworkConditions', {
+    offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
+  });
+  await waitFor('navigator.onLine === false', 'browser reports offline');
+  await waitFor('document.getElementById("offlineBanner") && !document.getElementById("offlineBanner").hidden',
+    'offline banner visible');
+  const banner = await evaluate(`(() => { const b = document.getElementById('offlineBanner');
+    return b.getAttribute('role') + '|' + b.getAttribute('aria-live') + '|' + b.textContent; })()`);
+  if (!banner.startsWith('status|polite|') || !/offline/i.test(banner) || !/nothing/i.test(banner)) {
+    throw new Error('offline banner live region/text wrong: ' + banner);
+  }
+  pass('offline: offline banner appears (role=status, aria-live=polite): ' + banner.split('|')[2].slice(0, 90));
+
+  await click('#submitBtn');
+  await waitFor('document.getElementById("formError").textContent.includes("offline") && document.getElementById("formError").textContent.includes("nothing was sent")',
+    'offline submit plain-English error');
+  const preserved = await evaluate(`[document.getElementById('clientName').value,
+    document.getElementById('jobNotes').value,
+    document.getElementById('sitePostcode').value,
+    document.getElementById('offlineBanner').hidden].join('|')`);
+  if (preserved !== 'Offline Fixture Customer|Fix the offline tap and check for leaks (fixture).|SW6 1AA|false') {
+    throw new Error('offline submit did not preserve input/banner: ' + preserved);
+  }
+  pass('offline: offline submit sends nothing, plain-English error shown, typed input preserved, banner stays');
+
+  await cdp('Network.emulateNetworkConditions', {
+    offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  });
+  await waitFor('navigator.onLine === true', 'browser back online');
+  await waitFor('document.getElementById("offlineBanner").hidden', 'offline banner cleared');
+  const countsAfterOffline = await backendCounts();
+  if (countsAfterOffline !== countsBeforeOffline) {
+    throw new Error(`offline submit changed backend state: ${countsBeforeOffline} -> ${countsAfterOffline}`);
+  }
+  await click('#submitBtn');
+  await waitFor('document.getElementById("formResult").textContent.includes("Pending Review")',
+    'same submit works back online');
+  pass('offline: back online: banner clears, backend quotes/outbox unchanged by offline attempt (' +
+    countsBeforeOffline + '), same preserved submit then lands Pending Review');
+
+  // 7) Live page autorun workflow.
   await goto('/app/live.html?autorun=1');
   await waitFor('document.getElementById("out").textContent.includes("WORKFLOW OK")', 'live workflow ok', 30000);
   pass('live: register -> settings -> dispatch -> approve -> outbox check in browser');

@@ -26,12 +26,99 @@ import { createApexApiClient, ApexApiError } from './api-client.js';
 
 export { ApexApiError };
 
-/** The one API client every app page uses. Cookie session, memory-only CSRF. */
-export const api = createApexApiClient({
+/**
+ * Offline states (APEX-048). When the device reports no connection:
+ * - a visible banner (live region) says so in plain English;
+ * - every API-mutating action is refused locally BEFORE any request
+ *   is sent, so nothing is queued, sent or changed server-side and
+ *   whatever the user typed stays on the page for a retry once back
+ *   online (idempotency keys are untouched, so the retry is the same
+ *   attempt, never a duplicate).
+ * Reads are not blocked here; they fail through the api-client with
+ * its plain-English connection error. Online behaviour is unchanged.
+ */
+export const OFFLINE_MESSAGE =
+  "You're offline, so nothing was sent or changed. What you typed is " +
+  'still on this page — reconnect, then press again.';
+export const OFFLINE_BANNER_TEXT =
+  "You're offline. Nothing you press will be sent until you're back " +
+  'online — your typing stays on this page.';
+
+export function isOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+let offlineBannerInstalled = false;
+let wasOffline = false;
+
+function paintOfflineBanner() {
+  if (typeof document === 'undefined' || !document.body) return;
+  let banner = document.getElementById('offlineBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'offlineBanner';
+    banner.className = 'offline-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    banner.hidden = true;
+    document.body.insertBefore(banner, document.body.firstChild);
+  }
+  const offline = isOffline();
+  if (offline) {
+    banner.textContent = OFFLINE_BANNER_TEXT;
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+    banner.textContent = '';
+    if (wasOffline) toast("Back online — you can press again, nothing was sent while you were offline.");
+  }
+  wasOffline = offline;
+}
+
+/** Install the offline banner + online/offline listeners (once). */
+export function installOfflineBanner() {
+  paintOfflineBanner();
+  if (offlineBannerInstalled || typeof window === 'undefined') return;
+  offlineBannerInstalled = true;
+  window.addEventListener('offline', paintOfflineBanner);
+  window.addEventListener('online', paintOfflineBanner);
+}
+
+function offlineError() {
+  // outcomeUnknown false: the request was never sent, so the safe
+  // recovery is simply pressing again once back online.
+  return new ApexApiError('OFFLINE', OFFLINE_MESSAGE, {
+    status: 0,
+    outcomeUnknown: false,
+  });
+}
+
+const rawApi = createApexApiClient({
   // api-client requires an absolute URL (https, or http on loopback);
   // same-origin /api keeps the cookie session first-party.
   baseUrl: window.location.origin + '/api',
   tokenDelivery: 'cookie',
+});
+
+// Every mutating method is guarded the same way, so no app page can
+// send, queue or change anything while offline (APEX-048).
+const MUTATING_METHODS = [
+  'register', 'login', 'acceptInvite', 'logout',
+  'saveSettings', 'saveRateCard', 'createQuote',
+  'reviseQuoteLines', 'reviseQuoteAppointment', 'decideQuote',
+  'submitDispatch', 'createHold', 'decideHold',
+];
+
+/** The one API client every app page uses. Cookie session, memory-only CSRF. */
+export const api = Object.freeze({
+  ...rawApi,
+  ...Object.fromEntries(MUTATING_METHODS.map((name) => [name, async (...args) => {
+    if (isOffline()) {
+      installOfflineBanner(); // make sure the banner is showing
+      throw offlineError();
+    }
+    return rawApi[name](...args);
+  }])),
 });
 
 export function esc(s) {
@@ -172,7 +259,20 @@ function signedInBarHtml(me) {
  *   through the same onReady path — no reload, no stored token.
  * Returns the me payload, or null when signed out.
  */
+function wireLogout() {
+  const btn = document.getElementById('logoutBtn');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    // Offline sign-out cannot reach the backend; reloading would lose
+    // the page, so say so and stay put (APEX-048).
+    if (isOffline()) { installOfflineBanner(); toast(OFFLINE_MESSAGE); return; }
+    try { await api.logout(); } catch { /* session already gone */ }
+    location.reload();
+  });
+}
+
 export async function bootAppPage({ onReady, onSignedOut } = {}) {
+  installOfflineBanner();
   paintLogo();
   const panel = document.getElementById('authPanel');
   let me = null;
@@ -191,11 +291,7 @@ export async function bootAppPage({ onReady, onSignedOut } = {}) {
   if (me) {
     if (panel) {
       panel.innerHTML = signedInBarHtml(me);
-      const btn = document.getElementById('logoutBtn');
-      if (btn) btn.addEventListener('click', async () => {
-        try { await api.logout(); } catch { /* session already gone */ }
-        location.reload();
-      });
+      wireLogout();
     }
     await paintBadgesFromApi();
     if (onReady) await onReady(me);
@@ -212,16 +308,13 @@ export async function bootAppPage({ onReady, onSignedOut } = {}) {
       err.hidden = true;
       const fresh = await api.me();
       panel.innerHTML = signedInBarHtml(fresh);
-      const btn = document.getElementById('logoutBtn');
-      if (btn) btn.addEventListener('click', async () => {
-        try { await api.logout(); } catch { /* ignore */ }
-        location.reload();
-      });
+      wireLogout();
       await paintBadgesFromApi();
       if (onReady) await onReady(fresh);
     };
     document.getElementById('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isOffline()) { installOfflineBanner(); fail(offlineError()); return; }
       const email = document.getElementById('loginEmail').value.trim();
       const passwordEl = document.getElementById('loginPassword');
       const password = passwordEl.value;
@@ -233,6 +326,7 @@ export async function bootAppPage({ onReady, onSignedOut } = {}) {
     });
     document.getElementById('registerForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isOffline()) { installOfflineBanner(); fail(offlineError()); return; }
       const passwordEl = document.getElementById('regPassword');
       const password = passwordEl.value;
       passwordEl.value = '';

@@ -5,6 +5,7 @@ a{color:var(--orange-d);font-weight:650}button,input,select,textarea{font:inheri
 .wrap{max-width:1180px;margin:0 auto;padding:0 20px}
 .preview-bar{background:repeating-linear-gradient(45deg,var(--ink) 0 18px,#1c2536 18px 36px);color:#fff;text-align:center;padding:8px 16px;font-size:13px;font-weight:700;letter-spacing:.04em}
 .preview-bar b{color:#fdba74}
+.offline-banner{position:sticky;top:0;z-index:60;background:var(--red);color:#fff;text-align:center;padding:12px 16px;font-weight:800;border-bottom:2px solid #7f1d1d}
 /* header */
 header.site{position:sticky;top:0;z-index:50;background:rgba(245,243,237,.96);border-bottom:2px solid var(--ink)}
 .nav{display:flex;align-items:center;gap:28px;min-height:68px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}

@@ -1044,3 +1044,73 @@ no release clearance.
 Requested Matrix action: retest round-12 navigation guard at the exact
 new PR3 head in the PR comment, replaying the round-11 filter and
 same-card probes. No merge, deployment, publishing or spend.
+
+## Round 13 — APEX-048 offline/error states (2 Jan 2027)
+
+Matrix round-12 verdict: comment 8293261917 at head
+300693abc7eb86e9cb5c5451f47d1af3b7f78fb7, VERIFIED round-11
+navigation fix, PARTIAL product evidence, NOT release clearance.
+Next priority was SHA-bound browser/CI evidence + independently
+validating integrated release-critical flows in authorised isolated
+environments. CI root workflow push was attempted and approval
+granted, but GitHub returned 403 "Resource not accessible by
+integration" creating the tree — the GitHub App lacks workflows
+permission, so CI remains UNVERIFIED and the root workflow push was
+not retried. This round instead closes a found gap: no offline
+handling existed anywhere in preview/public/. Builder remediation
+only; no clearance claimed. Launch NOT READY.
+
+Fix (shared, all app pages dispatch/quotes/holds/route/settings/live
+via preview/public/assets/app-api.js + style.css):
+- Visible offline banner (#offlineBanner, role=status,
+  aria-live=polite, styled .offline-banner) installed at every app
+  page boot, shown when navigator.onLine is false or the offline
+  event fires, hidden on the online event with a back-online toast.
+  Plain English: "You're offline. Nothing you press will be sent
+  until you're back online — your typing stays on this page."
+- Every API-mutating method (register, login, acceptInvite, logout,
+  saveSettings, saveRateCard, createQuote, reviseQuoteLines,
+  reviseQuoteAppointment, decideQuote, submitDispatch, createHold,
+  decideHold) is wrapped in app-api: while offline it refuses
+  locally before any request, throwing ApexApiError code OFFLINE,
+  outcomeUnknown false (request never sent), message "You're
+  offline, so nothing was sent or changed. What you typed is still
+  on this page — reconnect, then press again." Idempotency keys are
+  untouched, so the online retry is the same attempt. Sign-in/
+  register check offline before clearing the password field, and
+  offline sign-out says so instead of reloading. Online behaviour
+  unchanged; reads still fail through the api-client's plain-English
+  connection error.
+
+Regressions (preview/test/browser-workflow.mjs, real headless
+Chromium, CDP Network.emulateNetworkConditions offline):
+offline banner appears with role=status/aria-live=polite; dispatch
+submit while offline shows the plain-English nothing-sent error,
+typed input preserved, banner stays; back online banner clears,
+backend Pending Review quotes + outbox counts unchanged by the
+offline attempt (asserted via /api before/after), and the same
+preserved submit then lands Pending Review. Node page-binding test
+pins the banner/guard wiring.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+core 87/87, backend 182/182, preview page checks 149/149, preview
+node tests 19/19 (+1 offline wiring), browser workflow 21/21 in
+real headless Chromium (was 18/18; +3 offline passes, existing 18
+still pass).
+
+Honest gaps / unverified: CI unverified (GitHub App lacks workflows
+permission, 403 on root workflow tree creation, not retried, no
+Actions run claimed; the staged root workflow's browser step still
+expects "18 passed" and must be updated to 21 before use);
+real-device/responsive/accessibility parity beyond this slice,
+native packaging of this bundle (Codex PR4 untouched), live
+Maps/voice, Make/ServiceM8/Xero activation (9046239 OFF), durable
+production auth/state, authoritative deployment wiring, real
+integration delivery. Handover manifest regenerated as
+HANDOVER-MANIFEST-ROUND13.md. Launch NOT READY, no release
+clearance.
+
+Requested Matrix action: retest round-13 offline states at the
+exact new PR3 head in the PR comment, including an offline submit
+probe (nothing sent/queued, input preserved). No merge,
+deployment, publishing or spend.
