@@ -126,7 +126,7 @@ test('offline states: banner live region + mutating guard sends nothing (APEX-04
   assert.match(appApi, /addEventListener\('offline', paintOfflineBanner\)/, 'offline event shows banner');
   assert.match(appApi, /addEventListener\('online', paintOfflineBanner\)/, 'online event clears banner');
   assert.match(appApi, /export function installOfflineBanner\(\)/, 'banner installer exported');
-  assert.match(appApi, /installOfflineBanner\(\);\n  paintLogo\(\);/, 'every app page boot installs the banner');
+  assert.match(appApi, /installOfflineBanner\(\);\n  installToastRegion\(\);\n  paintLogo\(\);/, 'every app page boot installs the banner');
   assert.match(appApi, /You're offline, so nothing was sent or changed/, 'plain-English offline message');
   assert.match(appApi, /outcomeUnknown: false/, 'offline refusal is definite: request never sent');
   for (const method of ['submitDispatch', 'decideQuote', 'decideHold', 'reviseQuoteLines',
@@ -169,21 +169,33 @@ test('settings partial write: per-write tracking, no blanket no-change (APEX-048
     'browser regression: persisted state compared with message + safe retry');
 });
 
-test('toast never blocks or ambiguously activates controls beneath (APEX-048, round-15)', () => {
-  // Behavioural proof is the browser workflow (real hit test + tap at
-  // Save centre while the success toast covers it); these checks pin
-  // the CSS/ARIA wiring so the toast cannot silently become a blocker.
+test('notification is a reserved in-flow region, never an overlay (APEX-048, round-16)', () => {
+  // Behavioural proof is the browser workflow (four-viewport bottom
+  // scroll, notification tap = zero PUTs, deliberate Save = one save
+  // sequence, keyboard focus); these checks pin the CSS/JS wiring so
+  // the notification cannot silently become a covering overlay again.
   const css = read('public/assets/style.css');
-  assert.match(css, /\.toast\{pointer-events:none;/, 'toast is pointer-transparent');
+  assert.match(css, /\.toast-region\{min-height:58px;/, 'reserved in-flow region height');
+  assert.match(css, /\.toast\{pointer-events:none;/, 'notification is pointer-transparent');
+  assert.doesNotMatch(css, /\.toast\{[^}]*position:(fixed|sticky|absolute)/,
+    'notification is never a positioned overlay');
   const appApi = read('public/assets/app-api.js');
-  assert.match(appApi, /export function toast\(msg\)/, 'shared toast helper');
+  assert.match(appApi, /export function installToastRegion\(\)/, 'shared region installer');
+  assert.match(appApi, /host\.insertBefore\(region, host\.firstChild\)/,
+    'region is first in main, in normal flow');
+  assert.match(appApi, /installToastRegion\(\);\n  paintLogo\(\);|installOfflineBanner\(\);\n  installToastRegion\(\);/,
+    'region installed at boot, live region exists before any message');
   assert.match(appApi, /t\.setAttribute\('role', 'status'\);\n    t\.setAttribute\('aria-live', 'polite'\);/,
-    'toast remains a polite status live region');
+    'notification remains a polite status live region');
   const browser = read('test/browser-workflow.mjs');
-  assert.match(browser, /toast over Save: hit test at Save centre resolves to Save/,
-    'browser regression: elementFromPoint at covered Save centre');
-  assert.match(browser, /activates Save exactly once, toast receives no click/,
-    'browser regression: single activation, no unintended toast click');
+  assert.match(browser, /notification region: reserved in-flow at top of main/,
+    'browser regression: four-viewport no-overlap bottom scroll');
+  assert.match(browser, /tap on the visible notification causes zero mutation PUTs/,
+    'browser regression: notification tap mutates nothing');
+  assert.match(browser, /deliberate Save tap causes exactly one save sequence/,
+    'browser regression: deliberate Save tap, one sequence');
+  assert.match(browser, /notification keyboard: focus stays on Save/,
+    'browser regression: keyboard focus usable, not trapped');
 });
 
 test('route page keeps launch-essential Maps honesty, fixture ETA labelled', () => {

@@ -1245,3 +1245,60 @@ Requested Matrix action: retest round-15 toast hit-testing at the
 exact new PR3 head in the PR comment, replaying the PR4
 bottom-scroll Save-centre probe across viewports. No merge,
 deployment, publishing or spend.
+
+## Round 16 — Notification occlusion / unintended activation (2 Jan 2027)
+
+Matrix round-15 verdict: comment 8308536886 at head
+f6dabb9642ae9c8012d12df560181921d6e31312, PARTIAL — pointer-
+transparent toast wiring VERIFIED, non-obscured/unambiguous touch
+activation UNVERIFIED, NOT release clearance. Builder remediation
+only; no clearance claimed. Launch NOT READY. PR3 head f6dabb96
+re-verified before editing; Codex native PR4 untouched.
+
+Fix (preview/public/assets/app-api.js + style.css): the status
+notification is no longer a fixed overlay at all. `installToastRegion()`
+installs a reserved in-flow `.toast-region` (min-height 58px) as the
+first child of `<main>` at boot (`bootAppPage`), so the polite live
+region (role=status, aria-live=polite) exists in the DOM before any
+message is set; `toast()` reuses/ensures the same region. `.toast` is
+static, pointer-events none, and occupies its own space — it cannot
+visually cover an actionable control, and a tap on the notification
+cannot reach a control beneath it because there is nothing beneath
+it. Settings keeps its inline savedNote beside Save as well.
+
+Regression (preview/test/browser-workflow.mjs, real headless
+Chromium, loopback fixture, fetch-counted PUTs): all four PR4
+viewports (320x568, 375x812, 430x932, 844x390), touch emulation.
+Per viewport: save, toast visible, bottom scroll — Save fully in
+viewport, elementFromPoint at Save centre resolves to saveBtn,
+toast/region computed position static, document-coordinate rects of
+toast and Save do not overlap; real CDP touch tap on the visible
+notification centre (hit test asserts no control there) causes zero
+mutation PUTs; deliberate Save tap causes exactly one save sequence
+(PUT /api/settings then /api/rate-card). Keyboard at 375x812: focus
+stays on Save while toast shows, Tab moves to the app-bar Dispatch
+link, notification has no tabindex. Node page-binding test pins the
+reserved-region wiring and forbids positioned-overlay toast CSS.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+core 87/87, backend 182/182, preview page checks 149/149, preview
+node tests 21/21, browser workflow 26/26 in real headless Chromium
+(was 25/25; round-15 toast passes replaced by 3 round-16 passes,
+existing 23 still pass).
+
+Honest gaps / unverified: CI unverified (GitHub App lacks workflows
+permission, 403, not retried, no Actions run claimed; staged root
+workflow at ~/workspace/apex-ci-root-staging/ updated to expect
+"26 passed, 0 failed"); real-device/native WebView and screen-reader
+parity (Codex PR4 untouched, comment only — device retest still
+needed), live Maps/voice, Make/ServiceM8/Xero activation (9046239
+OFF), durable production auth/state, authoritative deployment
+wiring, real integration delivery. Handover manifest regenerated as
+HANDOVER-MANIFEST-ROUND16.md; handover v8 incremental package for
+Codex accompanies this round. Launch NOT READY, no release clearance.
+
+Requested Matrix action: retest round-16 notification region at the
+exact new PR3 head in the PR comment, replaying the four-viewport
+bottom-scroll probe (Save visible/hit-testable during notification,
+notification tap zero mutations, deliberate Save one sequence,
+keyboard focus). No merge, deployment, publishing or spend.

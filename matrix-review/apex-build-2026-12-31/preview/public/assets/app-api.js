@@ -147,15 +147,40 @@ export function penceToPoundsInput(pence) {
   return Number.isInteger(pence) ? (pence / 100).toFixed(2) : '';
 }
 
-export function toast(msg) {
-  let t = document.querySelector('.toast');
+/**
+ * Status notifications (APEX-048, round-16): a reserved in-flow
+ * region at the top of <main>, installed at boot so the polite live
+ * region exists before any message is set. It is never a fixed or
+ * sticky overlay, so it can never cover an actionable control, and
+ * a tap on the notification itself cannot reach a control beneath
+ * it — there is nothing beneath it, it occupies its own space.
+ * (Round-15 pointer-events:none alone left visual occlusion and
+ * ambiguous tap-through activation; Matrix comment 8308536886.)
+ */
+export function installToastRegion() {
+  if (typeof document === 'undefined' || !document.body) return null;
+  let region = document.querySelector('.toast-region');
+  if (!region) {
+    region = document.createElement('div');
+    region.className = 'toast-region';
+    const host = document.querySelector('main') || document.body;
+    host.insertBefore(region, host.firstChild);
+  }
+  let t = region.querySelector('.toast');
   if (!t) {
     t = document.createElement('div');
     t.className = 'toast';
     t.setAttribute('role', 'status');
     t.setAttribute('aria-live', 'polite');
-    document.body.appendChild(t);
+    t.hidden = true;
+    region.appendChild(t);
   }
+  return t;
+}
+
+export function toast(msg) {
+  const t = installToastRegion();
+  if (!t) return;
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(t._h);
@@ -273,6 +298,7 @@ function wireLogout() {
 
 export async function bootAppPage({ onReady, onSignedOut } = {}) {
   installOfflineBanner();
+  installToastRegion();
   paintLogo();
   const panel = document.getElementById('authPanel');
   let me = null;

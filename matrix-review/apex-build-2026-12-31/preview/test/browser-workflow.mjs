@@ -500,74 +500,155 @@ try {
   if (afterRetry !== '6/6000') throw new Error('retry did not persist capacity 6 + rate 6000: ' + afterRetry);
   pass('settings partial write: persisted capacity 6 / rate 5500 matched the message; back-online retry without retyping saved rate 6000, no duplicate');
 
-  // 6c) Toast over Save (APEX-048, round-15; PR4 comment 8305299037):
-  // after saving Settings at bottom scroll, the six-second success
-  // toast covered the Save centre in hit testing, with touchstart on
-  // the toast but click on Save — ambiguous activation. The toast is
-  // now pointer-transparent: with it visibly covering Save centre,
-  // elementFromPoint must resolve to Save and a real tap at the centre
-  // must activate Save exactly once, with no click landing on toast.
+  // 6c) Notification never covers controls (APEX-048, round-16;
+  // Matrix comment 8308536886 on round-15): pointer-transparent
+  // overlay still visually occluded Save and a tap on the visible
+  // toast activated the obscured control. The status message now
+  // lives in a reserved in-flow region at the top of <main> (never
+  // fixed/sticky). At every PR4 viewport, bottom scroll: Save is
+  // visible and hit-testable while the toast shows, the two rects
+  // do not overlap in document coordinates, a real touch tap on
+  // the notification causes zero mutation requests, and a
+  // deliberate Save tap causes exactly one save sequence
+  // (PUT /api/settings then PUT /api/rate-card). Keyboard focus
+  // stays usable and is never trapped in the notification.
+  await evaluate(`(() => {
+    if (!window.__putsInstalled) {
+      window.__putsInstalled = true;
+      window.__puts = [];
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (url, opts = {}) => {
+        if ((opts.method || 'GET').toUpperCase() === 'PUT') {
+          window.__puts.push(new URL(url, location.href).pathname);
+        }
+        return origFetch(url, opts);
+      };
+    }
+    return true;
+  })()`);
+  const toastViewports = [[320, 568], [375, 812], [430, 932], [844, 390]];
+  for (const [vw, vh] of toastViewports) {
+    await cdp('Emulation.setDeviceMetricsOverride', {
+      width: vw, height: vh, deviceScaleFactor: 2, mobile: true,
+    });
+    await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await evaluate('window.__puts = []');
+    await click('#saveBtn');
+    await waitFor('window.__puts.length === 2', `save sequence at ${vw}x${vh}`);
+    await waitFor('document.querySelector(".toast") && !document.querySelector(".toast").hidden && document.querySelector(".toast").textContent.includes("Settings saved")',
+      `success toast visible at ${vw}x${vh}`);
+    await evaluate('window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" })');
+    await sleep(250);
+    const probe = await evaluate(`(() => {
+      const save = document.getElementById('saveBtn');
+      const toast = document.querySelector('.toast');
+      const region = document.querySelector('.toast-region');
+      const sr = save.getBoundingClientRect();
+      const tr = toast.getBoundingClientRect();
+      const cx = sr.left + sr.width / 2;
+      const cy = sr.top + sr.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      const doc = (r) => ({ left: r.left + scrollX, top: r.top + scrollY,
+        right: r.right + scrollX, bottom: r.bottom + scrollY });
+      const sd = doc(sr); const td = doc(tr);
+      return {
+        cx, cy,
+        toastVisible: !toast.hidden && toast.textContent.includes('Settings saved'),
+        toastPosition: getComputedStyle(toast).position,
+        regionPosition: getComputedStyle(region).position,
+        pointerEvents: getComputedStyle(toast).pointerEvents,
+        role: toast.getAttribute('role'),
+        ariaLive: toast.getAttribute('aria-live'),
+        regionInMainFirst: region.parentElement.tagName === 'MAIN' &&
+          region.parentElement.firstElementChild === region,
+        overlapsSave: td.left < sd.right && td.right > sd.left &&
+          td.top < sd.bottom && td.bottom > sd.top,
+        saveInViewport: sr.top >= 0 && sr.bottom <= innerHeight &&
+          sr.left >= 0 && sr.right <= innerWidth,
+        hitId: hit ? (hit.id || hit.className || hit.tagName) : null,
+      };
+    })()`);
+    if (!probe.toastVisible || probe.toastPosition !== 'static' ||
+        probe.regionPosition !== 'static' || probe.pointerEvents !== 'none' ||
+        probe.role !== 'status' || probe.ariaLive !== 'polite' ||
+        !probe.regionInMainFirst || probe.overlapsSave ||
+        !probe.saveInViewport || probe.hitId !== 'saveBtn') {
+      throw new Error(`notification covers/blocks Save at ${vw}x${vh}: ` + JSON.stringify(probe));
+    }
+    // Tap the notification itself: zero mutation requests.
+    await evaluate('document.querySelector(".toast").scrollIntoView({ block: "center", behavior: "instant" })');
+    await sleep(250);
+    const toastCentre = await evaluate(`(() => {
+      const r = document.querySelector('.toast').getBoundingClientRect();
+      const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      return { cx, cy,
+        hitControl: hit && hit.closest ? Boolean(hit.closest('button,a,input,select,textarea,label')) : null };
+    })()`);
+    if (toastCentre.hitControl) {
+      throw new Error(`notification centre hits a control at ${vw}x${vh}: ` + JSON.stringify(toastCentre));
+    }
+    await evaluate('window.__puts = []');
+    await cdp('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: toastCentre.cx, y: toastCentre.cy, id: 1 }],
+    });
+    await cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(600);
+    const putsAfterToastTap = await evaluate('window.__puts');
+    if (putsAfterToastTap.length !== 0) {
+      throw new Error(`tap on notification mutated at ${vw}x${vh}: ` + JSON.stringify(putsAfterToastTap));
+    }
+    // Deliberate Save tap: exactly one save sequence.
+    await evaluate('window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" })');
+    await sleep(250);
+    const saveCentre = await evaluate(`(() => {
+      const r = document.getElementById('saveBtn').getBoundingClientRect();
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    })()`);
+    await cdp('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: saveCentre.cx, y: saveCentre.cy, id: 1 }],
+    });
+    await cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await waitFor('window.__puts.length === 2', `deliberate Save sequence at ${vw}x${vh}`);
+    await sleep(400);
+    const putsAfterSaveTap = await evaluate('window.__puts');
+    if (JSON.stringify(putsAfterSaveTap) !== JSON.stringify(['/api/settings', '/api/rate-card'])) {
+      throw new Error(`deliberate Save tap was not exactly one save sequence at ${vw}x${vh}: ` +
+        JSON.stringify(putsAfterSaveTap));
+    }
+  }
+  pass('notification region: reserved in-flow at top of main (static, role=status aria-live=polite), Save visible/hit-testable and rects never overlap at bottom scroll 320x568, 375x812, 430x932, 844x390');
+  pass('notification tap: real touch tap on the visible notification causes zero mutation PUTs at all four viewports; deliberate Save tap causes exactly one save sequence (PUT /api/settings then /api/rate-card)');
+  // Keyboard: focus stays on Save while the toast shows, Tab moves
+  // on to the app bar, the notification is not focusable/trapping.
   await cdp('Emulation.setDeviceMetricsOverride', {
     width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
   });
-  await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-  await evaluate('window.scrollTo(0, document.body.scrollHeight)');
-  await sleep(300);
-  // Re-save so a fresh success toast is definitely visible, then scroll
-  // to the bottom exactly as in the PR4 probe.
+  await evaluate('window.__puts = []');
   await click('#saveBtn');
-  await waitFor('document.querySelector(".toast") && !document.querySelector(".toast").hidden && document.querySelector(".toast").textContent.includes("Settings saved")',
-    'success toast visible after save');
-  await evaluate('window.scrollTo(0, document.body.scrollHeight)');
-  await sleep(300);
-  const toastProbe = await evaluate(`(() => {
-    const save = document.getElementById('saveBtn');
-    const toast = document.querySelector('.toast');
-    const sr = save.getBoundingClientRect();
-    const tr = toast.getBoundingClientRect();
-    const cx = sr.left + sr.width / 2;
-    const cy = sr.top + sr.height / 2;
-    const hit = document.elementFromPoint(cx, cy);
-    window.__toastProbe = { saveClicks: 0, toastClicks: 0 };
-    save.addEventListener('click', () => { window.__toastProbe.saveClicks += 1; });
-    toast.addEventListener('click', () => { window.__toastProbe.toastClicks += 1; });
-    return {
-      cx, cy,
-      toastVisible: !toast.hidden && toast.textContent.includes('Settings saved'),
-      pointerEvents: getComputedStyle(toast).pointerEvents,
-      role: toast.getAttribute('role'),
-      ariaLive: toast.getAttribute('aria-live'),
-      coversCentre: cx >= tr.left && cx <= tr.right && cy >= tr.top && cy <= tr.bottom,
-      hitId: hit ? (hit.id || hit.className || hit.tagName) : null,
-      saveRect: [sr.left, sr.top, sr.width, sr.height].join(','),
-      toastRect: [tr.left, tr.top, tr.width, tr.height].join(','),
-    };
-  })()`);
-  if (!toastProbe.toastVisible) throw new Error('toast not visible for hit test: ' + JSON.stringify(toastProbe));
-  if (toastProbe.pointerEvents !== 'none') throw new Error('toast pointer-events is not none: ' + JSON.stringify(toastProbe));
-  if (toastProbe.role !== 'status' || toastProbe.ariaLive !== 'polite') {
-    throw new Error('toast live region changed: ' + JSON.stringify(toastProbe));
-  }
-  if (!toastProbe.coversCentre) {
-    throw new Error('toast does not cover Save centre in this layout, hit test would prove nothing: ' + JSON.stringify(toastProbe));
-  }
-  if (toastProbe.hitId !== 'saveBtn') {
-    throw new Error('hit test at covered Save centre did not resolve to Save: ' + JSON.stringify(toastProbe));
-  }
-  pass('toast over Save: hit test at Save centre resolves to Save while success toast visibly covers it (pointer-events none, role=status aria-live=polite, 375x812 bottom scroll)');
-  await cdp('Input.dispatchTouchEvent', {
-    type: 'touchStart',
-    touchPoints: [{ x: toastProbe.cx, y: toastProbe.cy, id: 1 }],
+  await waitFor('window.__puts.length === 2', 'keyboard-check save sequence');
+  await waitFor('document.querySelector(".toast") && !document.querySelector(".toast").hidden',
+    'toast visible for keyboard check');
+  await evaluate('document.getElementById("saveBtn").focus()');
+  const focusBefore = await evaluate('document.activeElement && document.activeElement.id');
+  if (focusBefore !== 'saveBtn') throw new Error('focus not on Save while toast visible: ' + focusBefore);
+  await cdp('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9,
   });
-  await cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await waitFor('window.__toastProbe && window.__toastProbe.saveClicks === 1',
-    'tap at covered Save centre activates Save');
-  await sleep(600);
-  const tapCounts = await evaluate('window.__toastProbe');
-  if (tapCounts.saveClicks !== 1 || tapCounts.toastClicks !== 0) {
-    throw new Error('tap at covered Save centre was not exactly one Save activation: ' + JSON.stringify(tapCounts));
+  await cdp('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9,
+  });
+  await sleep(250);
+  const focusAfter = await evaluate(`(() => ({
+    tag: document.activeElement && document.activeElement.tagName,
+    href: document.activeElement && document.activeElement.getAttribute('href'),
+    toastTabIndex: document.querySelector('.toast').getAttribute('tabindex'),
+  }))()`);
+  if (focusAfter.tag !== 'A' || focusAfter.href !== 'dispatch.html' ||
+      focusAfter.toastTabIndex !== null) {
+    throw new Error('keyboard focus trapped or notification focusable: ' + JSON.stringify(focusAfter));
   }
-  pass('toast over Save: tap at covered centre activates Save exactly once, toast receives no click (no unintended/double activation)');
+  pass('notification keyboard: focus stays on Save while toast shows, Tab moves to app bar Dispatch link, notification not focusable');
   await cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
   await cdp('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
 
