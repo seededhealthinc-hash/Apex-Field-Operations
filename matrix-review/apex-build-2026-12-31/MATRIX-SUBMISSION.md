@@ -1185,3 +1185,63 @@ feedback at the exact new PR3 head in the PR comment, replaying the
 connectivity-loss-between-writes probe (capacity/rate persisted state
 vs message, stale success note). No merge, deployment, publishing or
 spend.
+
+## Round 15 — Toast covering Save / unintended activation (2 Jan 2027)
+
+Matrix round-14 verdict: comment 8304741783 at head
+91810857bdcfd1e6deab0a147b6b6651a60e7a46, VERIFIED Settings
+partial-write fixed, PARTIAL overall, NOT release clearance. Defect
+source: PR4 comment 8305299037 (Codex, 2 Jan 2027 11:01 UTC) — at
+bottom scroll after saving Settings, the six-second success toast
+covered the Save centre in hit testing at 320x568, 375x812, 430x932
+and 844x390; sides reachable, centres hit Save only after expiry;
+touchstart landed on the toast but click on Save, so activation
+through the notification was ambiguous on devices. Builder
+remediation only; no clearance claimed. Launch NOT READY. PR3 head
+91810857 re-verified before editing; Codex native PR4 untouched.
+
+Fix (preview/public/assets/style.css only): `.toast` is now
+`pointer-events:none`. The toast stays visible/readable and remains
+a polite status live region (role=status, aria-live=polite, already
+set in app-api.js toast(), unchanged), but it can never block or
+ambiguously activate a control beneath it — taps pass straight
+through to the control the user sees targeted. Design otherwise
+unchanged; visual overlap for up to six seconds remains possible,
+functional blocking does not.
+
+Regression (preview/test/browser-workflow.mjs, real headless
+Chromium, loopback fixture): 375x812 touch emulation, Settings saved,
+bottom scroll exactly as in the PR4 probe, success toast asserted
+visibly covering the Save centre (geometry checked, so the hit test
+proves something). Asserted: computed pointer-events none,
+role=status/aria-live=polite intact, document.elementFromPoint at
+the covered Save centre resolves to saveBtn; a real CDP touch tap at
+that centre activates Save exactly once and the toast receives no
+click (no unintended/double activation). Node page-binding test pins
+the CSS pointer-transparency, the live-region wiring and the browser
+regression strings.
+
+Test evidence (Builder run, fixture/mocked, no key/spend/live):
+core 87/87, backend 182/182, preview page checks 149/149, preview
+node tests 21/21 (+1 toast wiring), browser workflow 25/25 in real
+headless Chromium (was 23/23; +2 toast hit-test/tap passes, existing
+23 still pass).
+
+Honest gaps / unverified: CI unverified (GitHub App lacks workflows
+permission, 403 on root workflow tree creation, not retried, no
+Actions run claimed; staged root workflow at
+~/workspace/apex-ci-root-staging/ updated to expect "25 passed, 0
+failed"); real-device/native toast behaviour (Codex PR4 untouched,
+comment only — device retest still needed), screen-reader parity,
+live Maps/voice, Make/ServiceM8/Xero activation (9046239 OFF),
+durable production auth/state, authoritative deployment wiring, real
+integration delivery. Handover manifest regenerated as
+HANDOVER-MANIFEST-ROUND15.md; handover v7 incremental package for
+Codex accompanies this round (v6 zip 1LxnKClrDPqFPc0xxEL5kkc-Ev4cE_c-7
+was in Drive but no PR4 notify was found, so v7 supersedes it).
+Launch NOT READY, no release clearance.
+
+Requested Matrix action: retest round-15 toast hit-testing at the
+exact new PR3 head in the PR comment, replaying the PR4
+bottom-scroll Save-centre probe across viewports. No merge,
+deployment, publishing or spend.

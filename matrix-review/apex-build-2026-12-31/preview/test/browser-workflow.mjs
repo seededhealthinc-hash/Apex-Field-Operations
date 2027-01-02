@@ -500,6 +500,77 @@ try {
   if (afterRetry !== '6/6000') throw new Error('retry did not persist capacity 6 + rate 6000: ' + afterRetry);
   pass('settings partial write: persisted capacity 6 / rate 5500 matched the message; back-online retry without retyping saved rate 6000, no duplicate');
 
+  // 6c) Toast over Save (APEX-048, round-15; PR4 comment 8305299037):
+  // after saving Settings at bottom scroll, the six-second success
+  // toast covered the Save centre in hit testing, with touchstart on
+  // the toast but click on Save — ambiguous activation. The toast is
+  // now pointer-transparent: with it visibly covering Save centre,
+  // elementFromPoint must resolve to Save and a real tap at the centre
+  // must activate Save exactly once, with no click landing on toast.
+  await cdp('Emulation.setDeviceMetricsOverride', {
+    width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
+  });
+  await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  await evaluate('window.scrollTo(0, document.body.scrollHeight)');
+  await sleep(300);
+  // Re-save so a fresh success toast is definitely visible, then scroll
+  // to the bottom exactly as in the PR4 probe.
+  await click('#saveBtn');
+  await waitFor('document.querySelector(".toast") && !document.querySelector(".toast").hidden && document.querySelector(".toast").textContent.includes("Settings saved")',
+    'success toast visible after save');
+  await evaluate('window.scrollTo(0, document.body.scrollHeight)');
+  await sleep(300);
+  const toastProbe = await evaluate(`(() => {
+    const save = document.getElementById('saveBtn');
+    const toast = document.querySelector('.toast');
+    const sr = save.getBoundingClientRect();
+    const tr = toast.getBoundingClientRect();
+    const cx = sr.left + sr.width / 2;
+    const cy = sr.top + sr.height / 2;
+    const hit = document.elementFromPoint(cx, cy);
+    window.__toastProbe = { saveClicks: 0, toastClicks: 0 };
+    save.addEventListener('click', () => { window.__toastProbe.saveClicks += 1; });
+    toast.addEventListener('click', () => { window.__toastProbe.toastClicks += 1; });
+    return {
+      cx, cy,
+      toastVisible: !toast.hidden && toast.textContent.includes('Settings saved'),
+      pointerEvents: getComputedStyle(toast).pointerEvents,
+      role: toast.getAttribute('role'),
+      ariaLive: toast.getAttribute('aria-live'),
+      coversCentre: cx >= tr.left && cx <= tr.right && cy >= tr.top && cy <= tr.bottom,
+      hitId: hit ? (hit.id || hit.className || hit.tagName) : null,
+      saveRect: [sr.left, sr.top, sr.width, sr.height].join(','),
+      toastRect: [tr.left, tr.top, tr.width, tr.height].join(','),
+    };
+  })()`);
+  if (!toastProbe.toastVisible) throw new Error('toast not visible for hit test: ' + JSON.stringify(toastProbe));
+  if (toastProbe.pointerEvents !== 'none') throw new Error('toast pointer-events is not none: ' + JSON.stringify(toastProbe));
+  if (toastProbe.role !== 'status' || toastProbe.ariaLive !== 'polite') {
+    throw new Error('toast live region changed: ' + JSON.stringify(toastProbe));
+  }
+  if (!toastProbe.coversCentre) {
+    throw new Error('toast does not cover Save centre in this layout, hit test would prove nothing: ' + JSON.stringify(toastProbe));
+  }
+  if (toastProbe.hitId !== 'saveBtn') {
+    throw new Error('hit test at covered Save centre did not resolve to Save: ' + JSON.stringify(toastProbe));
+  }
+  pass('toast over Save: hit test at Save centre resolves to Save while success toast visibly covers it (pointer-events none, role=status aria-live=polite, 375x812 bottom scroll)');
+  await cdp('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: toastProbe.cx, y: toastProbe.cy, id: 1 }],
+  });
+  await cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await waitFor('window.__toastProbe && window.__toastProbe.saveClicks === 1',
+    'tap at covered Save centre activates Save');
+  await sleep(600);
+  const tapCounts = await evaluate('window.__toastProbe');
+  if (tapCounts.saveClicks !== 1 || tapCounts.toastClicks !== 0) {
+    throw new Error('tap at covered Save centre was not exactly one Save activation: ' + JSON.stringify(tapCounts));
+  }
+  pass('toast over Save: tap at covered centre activates Save exactly once, toast receives no click (no unintended/double activation)');
+  await cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
+  await cdp('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
+
   // 7) Live page autorun workflow.
   await goto('/app/live.html?autorun=1');
   await waitFor('document.getElementById("out").textContent.includes("WORKFLOW OK")', 'live workflow ok', 30000);

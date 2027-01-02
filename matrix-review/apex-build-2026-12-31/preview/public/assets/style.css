@@ -122,7 +122,7 @@ nav.appbar .badge{position:absolute;top:6px;right:calc(50% - 26px);background:va
 .progress{height:14px;background:#ddd6c4;border-radius:99px;overflow:hidden;border:2px solid var(--ink)}
 .progress>div{height:100%;background:var(--orange);transition:width .3s}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:104px;z-index:80;background:var(--ink);color:#fff;border:2px solid var(--orange);border-radius:12px;padding:14px 20px;font-weight:750;max-width:min(92vw,560px);box-shadow:var(--shadow);text-align:center}
+.toast{pointer-events:none;position:fixed;left:50%;transform:translateX(-50%);bottom:104px;z-index:80;background:var(--ink);color:#fff;border:2px solid var(--orange);border-radius:12px;padding:14px 20px;font-weight:750;max-width:min(92vw,560px);box-shadow:var(--shadow);text-align:center}
 @media(max-width:640px){.nav{gap:10px}nav.main{margin-left:0}.btn{width:auto}.mic-panel{padding:24px 14px}.route-stop{grid-template-columns:44px 1fr}.route-stop .moves{grid-column:2}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
 

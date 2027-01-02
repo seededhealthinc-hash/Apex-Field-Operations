@@ -169,6 +169,23 @@ test('settings partial write: per-write tracking, no blanket no-change (APEX-048
     'browser regression: persisted state compared with message + safe retry');
 });
 
+test('toast never blocks or ambiguously activates controls beneath (APEX-048, round-15)', () => {
+  // Behavioural proof is the browser workflow (real hit test + tap at
+  // Save centre while the success toast covers it); these checks pin
+  // the CSS/ARIA wiring so the toast cannot silently become a blocker.
+  const css = read('public/assets/style.css');
+  assert.match(css, /\.toast\{pointer-events:none;/, 'toast is pointer-transparent');
+  const appApi = read('public/assets/app-api.js');
+  assert.match(appApi, /export function toast\(msg\)/, 'shared toast helper');
+  assert.match(appApi, /t\.setAttribute\('role', 'status'\);\n    t\.setAttribute\('aria-live', 'polite'\);/,
+    'toast remains a polite status live region');
+  const browser = read('test/browser-workflow.mjs');
+  assert.match(browser, /toast over Save: hit test at Save centre resolves to Save/,
+    'browser regression: elementFromPoint at covered Save centre');
+  assert.match(browser, /activates Save exactly once, toast receives no click/,
+    'browser regression: single activation, no unintended toast click');
+});
+
 test('route page keeps launch-essential Maps honesty, fixture ETA labelled', () => {
   const html = read('public/app/route.html');
   assert.match(html, /launch-essential/);
